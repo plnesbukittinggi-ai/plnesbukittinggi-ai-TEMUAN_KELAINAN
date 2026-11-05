@@ -1,0 +1,804 @@
+# MASTER PROMPT – IMPLEMENTASI AUTOMATIC SPREADSHEET ROTATION & HISTORICAL DATABASE INTEGRATION
+## APLIKASI I-MONEX (INSPEKSI – MONITORING & EXECUTION)
+
+Lakukan pengembangan langsung pada source code project I-MONEX yang sedang terbuka di Google AI Studio.
+
+Fitur yang akan dibangun adalah sistem pengelolaan database otomatis yang mampu membuat spreadsheet baru ketika database mendekati kapasitas maksimum, tanpa menghilangkan akses terhadap data historis.
+
+PENTING: Implementasi harus mengikuti arsitektur aplikasi yang sudah ada. Jangan membuat aplikasi baru, jangan mengganti sistem database, dan jangan merusak fitur yang telah berjalan.
+
+---
+
+# BAGIAN 1 – KONDISI ARSITEKTUR APLIKASI SAAT INI
+
+Berdasarkan source code project, aplikasi menggunakan:
+
+- Frontend React + TypeScript.
+- Google Apps Script sebagai backend API.
+- Google Spreadsheet sebagai database.
+- Google Drive sebagai penyimpanan foto.
+- Sistem pemilihan UL melalui halaman Inisiasi.
+
+File utama yang harus diperhatikan:
+
+1. `code.gs`
+2. `services/spreadsheetService.ts`
+3. `constants.ts`
+4. `types.ts`
+5. `pages/InisiasiPage.tsx`
+6. `App.tsx`
+7. `pages/AdminPage.tsx`
+8. `pages/DataViewPage.tsx`
+9. `pages/InspeksiPage.tsx`
+10. `pages/EksekusiPage.tsx`
+11. `services/ReportService.ts`
+12. `services/laporan-final.ts`
+
+Periksa seluruh fungsi yang berhubungan dengan pembacaan, penambahan, pengubahan, penghapusan, pencarian, dan pelaporan data.
+
+Kondisi penting yang harus dipertahankan:
+
+- Setiap UL memiliki spreadsheet database masing-masing.
+- Pemilihan database dilakukan melalui menu Inisiasi.
+- Setiap UL mempunyai ID Spreadsheet, URL Google Apps Script, dan Folder Foto masing-masing.
+- URL GAS dan konfigurasi UL yang sudah berjalan harus tetap kompatibel.
+- Data antar-UL tidak boleh tercampur.
+- Pengguna tidak perlu mengetahui proses pergantian database.
+
+Jangan mengasumsikan seluruh UL menggunakan satu database.
+
+# BAGIAN 2 – TUJUAN PENGEMBANGAN
+
+Bangun fitur dengan nama:
+
+AUTOMATIC SPREADSHEET ROTATION & HISTORICAL DATA INTEGRATION.
+
+Fitur harus mempunyai kemampuan:
+
+1. Mendeteksi kapasitas spreadsheet setiap UL secara otomatis.
+2. Membuat spreadsheet baru sebelum database mencapai batas maksimum.
+3. Mengalihkan seluruh transaksi baru ke spreadsheet terbaru.
+4. Menyimpan spreadsheet sebelumnya sebagai arsip permanen.
+5. Membaca data historis dari seluruh spreadsheet arsip.
+6. Menggabungkan data lama dan baru dalam aplikasi.
+7. Mengedit dan menghapus data historis pada spreadsheet asal.
+8. Menampilkan informasi kapasitas database kepada Super Admin.
+9. Memastikan rotasi satu UL tidak mengganggu UL lainnya.
+
+Tidak boleh ada kehilangan data selama proses rotasi.
+
+# BAGIAN 3 – ARSITEKTUR DATABASE MULTI UL
+
+Pertahankan sistem database terpisah untuk setiap UL.
+
+Setiap UL mempunyai siklus database sendiri.
+
+Contoh:
+
+UL BUKITTINGGI:
+- Database 001: ARCHIVE.
+- Database 002: ARCHIVE.
+- Database 003: ACTIVE.
+
+UL PADANG:
+- Database 001: ACTIVE.
+
+UL SOLOK:
+- Database 001: ACTIVE.
+
+UL PAYAKUMBUH:
+- Database 001: ACTIVE.
+
+Contoh di atas hanya ilustrasi. Jangan menganggap seluruh UL sudah memiliki jumlah database tersebut.
+
+Aturan:
+
+1. Rotasi database hanya berlaku pada UL yang mencapai ambang batas.
+2. Database UL lain tidak boleh ikut berubah.
+3. Setiap database harus mempunyai identitas UL yang jelas.
+4. Gunakan `kodeUL` atau identitas UL yang stabil sebagai identitas utama.
+5. Jangan menggunakan nama UL sebagai satu-satunya identitas.
+6. Setiap spreadsheet harus mempunyai status ACTIVE atau ARCHIVE.
+7. Setiap database harus memiliki nomor urut dan tanggal pembentukan.
+8. Spreadsheet arsip tidak boleh dihapus otomatis.
+
+# BAGIAN 4 – DATABASE REGISTRY
+
+Buat sistem Database Registry untuk mencatat seluruh spreadsheet milik masing-masing UL.
+
+Gunakan pendekatan yang sesuai dengan Google Apps Script yang sudah berjalan.
+
+Rekomendasi arsitektur:
+- Pertahankan satu spreadsheet utama/controller untuk setiap UL.
+- Gunakan spreadsheet awal sebagai controller dan registry permanen UL tersebut.
+- Tambahkan sheet internal bernama `__IMONEX_DB_REGISTRY`.
+- Sheet registry boleh disembunyikan dari pengguna biasa.
+- Backend GAS menggunakan ID controller untuk mengakses registry.
+- Spreadsheet aktif dan arsip dapat berupa file terpisah.
+- Jangan mengandalkan localStorage sebagai sumber kebenaran registry.
+
+Kolom registry minimal:
+
+| Kolom | Keterangan |
+|---|---|
+| UL_ID | Identitas UL |
+| KODE_UL | Kode UL |
+| NAMA_UL | Nama UL |
+| DATABASE_ID | ID Spreadsheet |
+| DATABASE_NAME | Nama Spreadsheet |
+| DATABASE_URL | URL Spreadsheet |
+| DATABASE_STATUS | ACTIVE / ARCHIVE / ERROR |
+| SEQUENCE | Nomor urut database |
+| CREATED_AT | Tanggal pembuatan |
+| ACTIVATED_AT | Mulai digunakan |
+| ARCHIVED_AT | Tanggal diarsipkan |
+| TOTAL_RECORDS | Jumlah data Temuan |
+| USED_CELLS | Jumlah sel yang digunakan |
+| CAPACITY_PERCENT | Persentase kapasitas |
+| LAST_SYNC | Waktu sinkronisasi |
+
+Pastikan setiap UL mempunyai registry independen.
+
+Registry harus mendukung:
+- Menambahkan database baru.
+- Mengubah status database.
+- Mengambil database aktif.
+- Mengambil daftar database arsip.
+- Mencatat kegagalan rotasi.
+- Mencatat riwayat rotasi.
+
+Jangan membuat registry ganda untuk UL yang sama.
+
+# BAGIAN 5 – SISTEM DETEKSI KAPASITAS
+
+Google Sheets memiliki batas maksimum 10 juta sel per spreadsheet.
+
+Gunakan batas tersebut sebagai referensi kapasitas teknis.
+
+Implementasikan pemeriksaan kapasitas dengan memperhitungkan total sel seluruh sheet, termasuk:
+- Temuan.
+- Inspectors.
+- ULP.
+- Feeders.
+- Keterangan.
+- Yandal.
+- HAR.
+- ROW.
+- Pekerjaan.
+- Tujuan.
+- Messages atau MarqueeMessages.
+- Sheet lainnya yang digunakan aplikasi.
+
+Jangan hanya menghitung jumlah baris pada sheet Temuan.
+
+Gunakan informasi grid spreadsheet seperti jumlah baris dan kolom setiap sheet untuk menghitung alokasi sel. Bedakan kapasitas grid dan jumlah sel yang benar-benar berisi data.
+
+Pengaturan default:
+
+- Di bawah 80%: NORMAL.
+- 80% sampai kurang dari 85%: WARNING / PERSIAPAN.
+- 85% atau lebih: ROTATION REQUIRED.
+- 95%: CRITICAL.
+- Batas maksimum Google Sheets: 10.000.000 sel.
+
+Ambang batas harus dapat diubah Super Admin.
+
+Lakukan pemeriksaan:
+1. Ketika aplikasi melakukan input baru.
+2. Sebelum transaksi disimpan.
+3. Saat Super Admin membuka Database Management.
+4. Saat Super Admin meminta pemeriksaan manual.
+
+Jangan melakukan pemeriksaan kapasitas berat berulang-ulang setiap halaman dibuka.
+
+Gunakan caching dan pemeriksaan terjadwal atau pemeriksaan saat transaksi sesuai kemampuan GAS.
+
+# BAGIAN 6 – AUTOMATIC SPREADSHEET ROTATION
+
+Ketika database mencapai ambang batas 85%, sistem harus melakukan pergantian otomatis.
+
+Alur:
+
+1. Identifikasi UL yang sedang aktif.
+2. Baca registry UL tersebut.
+3. Identifikasi spreadsheet ACTIVE.
+4. Periksa kapasitas terakhir.
+5. Gunakan LockService untuk mengunci proses rotasi.
+6. Pastikan belum ada proses rotasi lain.
+7. Buat spreadsheet baru menggunakan template I-MONEX.
+8. Pertahankan seluruh struktur sheet.
+9. Pertahankan nama dan urutan kolom.
+10. Pertahankan header.
+11. Pertahankan format tanggal dan angka.
+12. Pertahankan validasi data dan format yang diperlukan.
+13. Pertahankan master data yang dibutuhkan.
+14. Pertahankan konfigurasi folder foto UL.
+15. Pastikan data transaksi lama tidak ikut diduplikasi ke spreadsheet baru.
+16. Pertahankan sheet controller/registry pada spreadsheet utama, bukan membuat registry independen yang membingungkan pada setiap spreadsheet hasil rotasi.
+17. Verifikasi spreadsheet baru dapat dibuka dan seluruh sheet wajib tersedia.
+18. Daftarkan spreadsheet baru ke registry.
+19. Ubah status spreadsheet sebelumnya menjadi ARCHIVE.
+20. Ubah status spreadsheet baru menjadi ACTIVE.
+21. Catat waktu dan hasil rotasi.
+22. Lepaskan LockService.
+
+PENTING:
+
+Urutan pergantian harus aman.
+
+Jangan mengubah status database lama menjadi ARCHIVE sebelum database baru berhasil dibuat dan diverifikasi.
+
+Jika pembuatan spreadsheet baru gagal:
+- Database lama tetap ACTIVE.
+- Semua transaksi tetap menggunakan database lama selama masih aman.
+- Tampilkan pesan kegagalan kepada Super Admin.
+- Catat error.
+- Jangan menghapus data.
+- Jangan menganggap rotasi berhasil.
+
+Gunakan operasi yang idempoten agar proses yang dipanggil ulang tidak membuat banyak spreadsheet duplikat.
+
+# BAGIAN 7 – TEMPLATE SPREADSHEET BARU
+
+Spreadsheet baru harus memiliki struktur yang identik dengan database sebelumnya.
+
+Pertahankan sheet dan kolom yang digunakan oleh aplikasi.
+
+Jangan mengubah nama sheet yang sudah digunakan source code.
+
+Perhatikan kompatibilitas nama:
+- `Temuan`
+- `Inspectors`
+- `ULP`
+- `Feeders`
+- `Keterangan`
+- `Yandal`
+- `HAR`
+- `ROW`
+- `Pekerjaan`
+- `Tujuan`
+- `Messages` atau `MarqueeMessages`
+
+Lakukan audit nama sheet yang sebenarnya digunakan oleh setiap fungsi sebelum membuat template.
+
+Untuk sheet Temuan:
+- Header harus sama.
+- Struktur kolom harus sama.
+- Data transaksi lama tidak perlu disalin ke database baru.
+- Database baru dimulai dengan data transaksi kosong.
+- ID transaksi baru harus tetap unik secara global.
+
+Untuk master data:
+- Pertahankan master data yang diperlukan.
+- Pastikan perubahan master data tidak menimbulkan ketidaksesuaian antara database aktif dan arsip.
+- Tentukan satu sumber master data yang konsisten untuk setiap UL.
+
+Jangan menghapus foto atau file Google Drive lama.
+
+# BAGIAN 8 – PERUBAHAN GOOGLE APPS SCRIPT (code.gs)
+
+Lakukan refactoring pada code.gs.
+
+Saat ini terdapat penggunaan:
+
+`SpreadsheetApp.getActiveSpreadsheet()`
+
+Jangan lagi mengandalkan active spreadsheet sebagai satu-satunya database setelah sistem rotasi diterapkan.
+
+Gunakan ID controller yang tetap untuk masing-masing UL dan `SpreadsheetApp.openById()` untuk membuka spreadsheet yang dituju.
+
+Controller tetap menggunakan deployment URL GAS yang sudah dikonfigurasi melalui Inisiasi.
+
+Buat fungsi backend yang diperlukan, antara lain:
+
+1. `getDatabaseRegistry()`
+2. `getActiveDatabase()`
+3. `getArchiveDatabases()`
+4. `checkDatabaseCapacity()`
+5. `createNewDatabase()`
+6. `rotateActiveDatabase()`
+7. `getAllHistoricalData()`
+8. `findTemuanSource()`
+9. `getDatabaseStatus()`
+10. `getRotationHistory()`
+11. `validateDatabaseStructure()`
+12. `getHistoricalDataByFilter()`
+
+Sesuaikan nama fungsi bila diperlukan.
+
+Semua fungsi harus menggunakan identitas UL yang sudah tervalidasi.
+
+## GET API
+
+Pertahankan kompatibilitas action yang sudah ada.
+
+Action `getAll` harus:
+- Mengambil master data dari sumber utama UL.
+- Mengambil data dari database aktif.
+- Mengembalikan data dengan struktur AppConfig yang kompatibel.
+- Menyediakan informasi status database.
+- Tidak menyebabkan data historis terduplikasi.
+
+Tambahkan action untuk:
+- `getDatabaseStatus`
+- `getHistoricalData`
+- `getRotationHistory`
+- `checkDatabaseCapacity`
+
+## POST API
+
+Pertahankan action lama:
+- `addTemuan`
+- `updateEksekusi`
+- `updateMaster`
+- `deleteTemuans`
+
+Modifikasi mekanismenya agar:
+- `addTemuan` masuk ke database ACTIVE.
+- `updateEksekusi` memperbarui spreadsheet asal.
+- `updateMaster` memperbarui sumber master data yang benar.
+- `deleteTemuans` menghapus data dari spreadsheet asal.
+
+Tambahkan action yang diperlukan untuk:
+- `rotateDatabase`
+- `updateRotationSettings`
+
+Jangan menghapus endpoint atau action yang sudah digunakan frontend.
+
+# BAGIAN 9 – HISTORICAL DATA INTEGRATION
+
+Ini merupakan bagian paling penting.
+
+Seluruh spreadsheet ARCHIVE dan ACTIVE harus menjadi satu kesatuan data secara logis.
+
+Contoh:
+
+UL BUKITTINGGI:
+- Spreadsheet 001: 5.000 Temuan.
+- Spreadsheet 002: 8.000 Temuan.
+- Spreadsheet 003: 3.000 Temuan.
+
+Aplikasi harus mampu menyediakan keseluruhan 16.000 Temuan tanpa harus memindahkan seluruh record ke satu spreadsheet.
+
+Gunakan pendekatan virtual database aggregation.
+
+Setiap record harus dilengkapi metadata sumber di dalam respons API, minimal:
+- `sourceSpreadsheetId`
+- `sourceDatabaseSequence`
+- `sourceDatabaseStatus`
+
+Metadata tersebut tidak boleh merusak struktur kolom spreadsheet lama.
+
+Simpan metadata sumber dalam respons atau gunakan mekanisme routing backend berdasarkan ID unik.
+
+Jangan mewajibkan penambahan kolom baru pada database lama jika tidak diperlukan.
+
+Pastikan ID Temuan tetap unik secara global.
+
+Jika terdapat ID lama yang ternyata tidak unik antarspreadsheet, buat mekanisme identifikasi gabungan yang tidak mengubah ID asli dan tidak menyebabkan salah update.
+
+# BAGIAN 10 – HISTORICAL EDIT DAN DELETE
+
+Ketika Admin mengedit data historis, aplikasi harus menemukan database asalnya.
+
+Contoh:
+Data dengan ID ABC123 berasal dari Spreadsheet 001.
+
+Jika data tersebut diedit:
+- Backend harus mencari Spreadsheet 001.
+- Update harus dilakukan pada baris yang benar.
+- Spreadsheet aktif terbaru tidak boleh menerima update tersebut sebagai data baru.
+- Jangan membuat duplikasi record.
+
+Ketika data historis dihapus:
+- Identifikasi spreadsheet asal.
+- Hapus record yang benar.
+- Catat aktivitas penghapusan.
+- Jangan menghapus record lain yang mempunyai ID berbeda.
+
+Gunakan pencarian ID secara efisien.
+
+Jika record sudah tidak ditemukan, tampilkan error yang jelas.
+
+Jangan pernah mengarahkan update/delete ke spreadsheet aktif secara default tanpa memeriksa asal data.
+
+# BAGIAN 11 – OPTIMALISASI PEMBACAAN DATA DAN KUOTA INTERNET
+
+Gunakan strategi berikut:
+
+MODE 1 – DATA AKTIF
+
+Saat pengguna membuka aplikasi:
+- Muat data database aktif terlebih dahulu.
+- Muat master data yang diperlukan.
+- Hindari membaca seluruh isi database arsip secara otomatis.
+- Pertahankan respons cepat saat membuka aplikasi.
+
+MODE 2 – HISTORICAL DATA
+
+Ketika pengguna membuka pencarian historis atau laporan:
+- Baca database arsip milik UL yang sedang dipilih.
+- Gunakan filter tanggal.
+- Gunakan filter status.
+- Gunakan filter ULP.
+- Gunakan filter feeder.
+- Gunakan filter pekerjaan.
+- Gunakan pagination.
+- Jangan mengunduh seluruh foto historis ketika hanya menampilkan tabel.
+
+MODE 3 – DASHBOARD
+
+Dashboard harus tetap dapat menampilkan statistik keseluruhan dari database lama dan baru.
+
+Gunakan agregasi statistik yang tersimpan atau dihitung secara efisien.
+
+Jangan memanggil seluruh data historis berulang kali hanya untuk menampilkan jumlah Temuan.
+
+MODE 4 – LAPORAN
+
+Ketika pengguna membuat laporan:
+- Baca data dari seluruh database yang relevan.
+- Gunakan filter laporan yang diminta.
+- Pastikan data historis dan terbaru masuk.
+- Jangan menggabungkan data UL lain.
+- Pertahankan format laporan yang sudah ada.
+
+Hindari:
+- Request paralel berlebihan.
+- Pembacaan spreadsheet berulang.
+- Download foto secara otomatis.
+- Cache data historis yang terlalu besar.
+- Request tanpa filter ketika filter tersedia.
+
+Tujuan utama adalah mengurangi penggunaan kuota internet pengguna dan beban Google Apps Script.
+
+# BAGIAN 12 – INTEGRASI MENU INISIASI
+
+Jangan mengubah cara kerja menu Inisiasi.
+
+Tetap gunakan struktur Inisiasi yang sudah ada:
+
+`id`
+`kodeUL`
+`namaUL`
+`idSpreadsheet`
+`urlGAS`
+`folderIdFoto`
+
+Ketika pengguna memilih UL:
+1. Ambil konfigurasi UL dari Inisiasi.
+2. Hubungkan ke controller/database registry UL tersebut.
+3. Identifikasi spreadsheet ACTIVE.
+4. Simpan identitas UL aktif.
+5. Gunakan URL GAS controller yang benar.
+6. Semua pembacaan dan penulisan mengikuti database UL tersebut.
+
+PENTING:
+
+Jangan mengganti `idSpreadsheet` pada konfigurasi Inisiasi secara sembarangan jika ID tersebut digunakan sebagai controller/anchor registry.
+
+Jika perlu menambahkan kolom konfigurasi, pastikan tetap kompatibel dengan data Inisiasi lama.
+
+Jangan menjadikan ID database aktif sebagai pengganti ID controller tanpa mempertimbangkan deployment GAS.
+
+Pastikan pergantian UL tidak meninggalkan referensi database UL sebelumnya.
+
+# BAGIAN 13 – DATABASE MANAGEMENT UNTUK SUPER ADMIN
+
+Tambahkan menu baru:
+
+DATABASE MANAGEMENT
+
+Menu hanya dapat diakses oleh:
+- SUPER_ADMIN.
+
+Pengguna ADMIN biasa tidak boleh mempunyai akses pengaturan rotasi global kecuali hak tersebut memang sudah ditetapkan dalam sistem.
+
+Tampilan harus mengikuti desain UI I-MONEX yang sudah ada.
+
+Fitur:
+
+A. RINGKASAN DATABASE
+
+Tampilkan:
+- Total UL.
+- Total spreadsheet.
+- Total database ACTIVE.
+- Total database ARCHIVE.
+- Total record seluruh UL.
+- Total kapasitas terpakai.
+- Status kesehatan database.
+
+B. DAFTAR DATABASE PER UL
+
+Tampilkan:
+- Nama UL.
+- Kode UL.
+- Nama database.
+- Nomor urut database.
+- Status database.
+- Total record.
+- Kapasitas terpakai.
+- Persentase kapasitas.
+- Tanggal dibuat.
+- Tanggal rotasi terakhir.
+
+C. PENGATURAN ROTASI
+
+Tampilkan:
+- Automatic Rotation ON/OFF.
+- Ambang peringatan.
+- Ambang rotasi.
+- Pemeriksaan kapasitas.
+- Rotasi manual.
+- Riwayat rotasi.
+
+Default:
+- Warning: 80%.
+- Rotation: 85%.
+- Critical: 95%.
+
+D. TOMBOL ADMIN
+
+Sediakan:
+- Periksa Kapasitas.
+- Refresh Status.
+- Lihat Spreadsheet.
+- Lihat Arsip.
+- Rotasi Manual.
+
+Rotasi manual harus dilengkapi konfirmasi dan hanya boleh dilakukan Super Admin.
+
+E. RIWAYAT ROTASI
+
+Catat:
+- UL.
+- Database sebelumnya.
+- Database baru.
+- Tanggal.
+- Waktu.
+- Kapasitas sebelum rotasi.
+- Pengguna yang menjalankan rotasi.
+- Status berhasil/gagal.
+- Pesan error jika ada.
+
+Jangan menampilkan informasi sensitif atau kredensial kepada pengguna biasa.
+
+# BAGIAN 14 – KEAMANAN DATA
+
+Pastikan:
+
+1. Setiap request menggunakan UL yang tervalidasi.
+2. Pengguna tidak dapat mengganti UL melalui manipulasi parameter frontend.
+3. Backend tidak mempercayai kode UL yang dikirim tanpa validasi.
+4. Spreadsheet arsip tidak dapat diakses pengguna dari UL lain.
+5. Super Admin mempunyai akses monitoring sesuai hak aksesnya.
+6. ID spreadsheet tidak digunakan sebagai satu-satunya mekanisme otorisasi.
+7. Jangan mengekspos credential Google atau Script Properties.
+8. Gunakan validasi seluruh input API.
+9. Gunakan LockService untuk operasi kritis.
+10. Gunakan logging untuk transaksi dan rotasi.
+
+Jika sistem saat ini belum memiliki autentikasi backend yang kuat, audit dan laporkan kelemahan tersebut. Jangan menganggap URL GAS yang diketahui sudah merupakan sistem keamanan yang cukup.
+
+# BAGIAN 15 – PENYIMPANAN FOTO
+
+Foto Temuan dan Foto Eksekusi harus tetap tersimpan di Google Drive sesuai konfigurasi UL.
+
+Pertahankan:
+- Folder Foto masing-masing UL.
+- URL foto lama.
+- ID record.
+- Nama file.
+- Hubungan foto dengan Temuan.
+
+Rotasi spreadsheet tidak boleh:
+- Menghapus foto.
+- Memindahkan foto secara otomatis.
+- Mengubah URL foto lama.
+- Membuat ulang file foto lama.
+
+Foto baru harus tetap masuk ke folder UL yang benar.
+
+# BAGIAN 16 – KOMPATIBILITAS SELURUH FITUR
+
+Pastikan seluruh fitur berikut tetap bekerja setelah implementasi:
+
+1. Login.
+2. Inisiasi.
+3. Dashboard.
+4. Inspeksi.
+5. Input Temuan.
+6. Monitoring Temuan.
+7. Eksekusi.
+8. Update Eksekusi.
+9. Upload Foto.
+10. Master Data.
+11. DataView.
+12. Rekap Yandal.
+13. Rekap HAR.
+14. Rekap ROW.
+15. Pencarian.
+16. Filter.
+17. Laporan.
+18. Export Excel.
+19. Export PDF.
+20. Notifikasi atau informasi aplikasi jika tersedia.
+
+Jangan menghapus fitur yang sudah ada.
+
+Jangan mengubah tampilan halaman yang tidak berhubungan dengan fitur ini kecuali diperlukan untuk integrasi.
+
+Pastikan semua laporan tetap membaca data historis dan data terbaru.
+
+# BAGIAN 17 – PENANGANAN ERROR DAN PEMULIHAN
+
+Implementasikan penanganan untuk kondisi:
+
+- Google Spreadsheet tidak ditemukan.
+- Spreadsheet tidak mempunyai izin akses.
+- Google Apps Script timeout.
+- Kapasitas mendekati batas.
+- Gagal membuat spreadsheet baru.
+- Gagal menulis registry.
+- Database aktif tidak dapat dibuka.
+- Data historis tidak dapat dibaca.
+- Terjadi dua proses rotasi bersamaan.
+- Terjadi input bersamaan ketika rotasi berjalan.
+- Terjadi koneksi internet terputus.
+
+Sediakan mekanisme retry yang aman.
+
+Jangan mengulangi transaksi POST secara otomatis tanpa mekanisme idempotency karena dapat membuat data ganda.
+
+Gunakan transaction ID atau request ID unik untuk mencegah input duplikat.
+
+Jika proses rotasi belum selesai, transaksi harus menunggu atau diarahkan secara aman setelah status database terverifikasi.
+
+Jangan pernah memberikan pesan sukses ketika data belum benar-benar tersimpan.
+
+# BAGIAN 18 – PENGUJIAN WAJIB
+
+Sebelum menyatakan selesai, lakukan pengujian berikut.
+
+TEST 1 – DATABASE NORMAL
+- UL Bukittinggi menggunakan database aktif.
+- Input Temuan berhasil.
+- Data tersimpan pada spreadsheet yang benar.
+
+TEST 2 – PERINGATAN KAPASITAS
+- Simulasikan kapasitas 80%.
+- Status berubah menjadi WARNING.
+- Database baru belum diaktifkan.
+
+TEST 3 – AUTOMATIC ROTATION
+- Simulasikan kapasitas 85%.
+- Sistem membuat spreadsheet baru.
+- Struktur sheet benar.
+- Database baru terverifikasi.
+- Database lama berubah menjadi ARCHIVE.
+- Database baru berubah menjadi ACTIVE.
+
+TEST 4 – DATA HISTORIS
+- Data dari spreadsheet lama tetap terbaca.
+- Data spreadsheet baru juga terbaca.
+- Tidak ada duplikasi.
+- Pencarian lintas database berhasil.
+
+TEST 5 – HISTORICAL EDIT
+- Edit data yang berada di spreadsheet lama.
+- Pastikan perubahan tersimpan pada spreadsheet asal.
+
+TEST 6 – HISTORICAL DELETE
+- Hapus data historis.
+- Pastikan data yang dihapus tepat.
+- Pastikan data lainnya tetap ada.
+
+TEST 7 – MULTI UL ISOLATION
+- Rotasi database UL Bukittinggi.
+- Pastikan UL Padang tidak berubah.
+- Pastikan UL Solok tidak berubah.
+- Pastikan UL Payakumbuh tidak berubah.
+
+TEST 8 – CONCURRENT REQUEST
+- Dua pengguna melakukan input bersamaan.
+- Dua pengguna memicu pemeriksaan kapasitas.
+- Pastikan tidak terjadi duplikasi database.
+
+TEST 9 – MASTER DATA
+- Perubahan master data tetap terbaca dengan benar.
+- Master data arsip dan database aktif tidak menimbulkan konflik.
+
+TEST 10 – LAPORAN
+- Dashboard menampilkan agregat keseluruhan.
+- Pencarian historis berfungsi.
+- Rekap Yandal, HAR, ROW tetap benar.
+- Export Excel dan PDF tetap benar.
+
+TEST 11 – INTERNET DAN PERFORMA
+- Ukur jumlah request ketika membuka aplikasi.
+- Pastikan data arsip tidak dibaca tanpa kebutuhan.
+- Pastikan tidak ada pengunduhan foto berlebihan.
+- Bandingkan performa sebelum dan sesudah implementasi.
+
+TEST 12 – RECOVERY
+- Simulasikan pembuatan database baru gagal.
+- Pastikan database lama tetap dapat digunakan.
+- Pastikan registry tidak rusak.
+- Pastikan tidak ada data yang hilang.
+
+# BAGIAN 19 – STANDAR IMPLEMENTASI
+
+Lakukan pengembangan secara langsung pada source code.
+
+Jangan hanya memberikan:
+- Contoh kode.
+- Simulasi.
+- Rancangan UI.
+- Penjelasan konsep.
+- Potongan fungsi tanpa integrasi.
+
+Implementasikan seluruh file yang diperlukan.
+
+Pertahankan:
+- Struktur aplikasi.
+- Sistem Inisiasi.
+- Konfigurasi UL.
+- Endpoint GAS.
+- Struktur data lama.
+- Kompatibilitas frontend.
+- Sistem penyimpanan foto.
+
+Jangan menghapus fungsi lama sebelum memastikan penggantinya sudah berjalan.
+
+Jangan melakukan migrasi atau penghapusan database historis secara otomatis.
+
+Jika terdapat perubahan deployment GAS atau izin Google Drive, jelaskan langkah yang diperlukan secara spesifik.
+
+# BAGIAN 20 – OUTPUT AKHIR YANG WAJIB DIBERIKAN
+
+Setelah implementasi, berikan laporan:
+
+1. Hasil audit source code awal.
+2. File yang dimodifikasi.
+3. File baru yang ditambahkan.
+4. Perubahan pada code.gs.
+5. Perubahan pada spreadsheetService.ts.
+6. Perubahan mekanisme Inisiasi.
+7. Mekanisme Database Registry.
+8. Mekanisme Automatic Rotation.
+9. Mekanisme Historical Data Integration.
+10. Mekanisme Historical Edit/Delete.
+11. Perubahan UI Database Management.
+12. Hasil pengujian.
+13. Hasil production build.
+14. Langkah deployment Google Apps Script.
+15. Langkah konfigurasi Google Drive.
+16. Risiko atau keterbatasan yang masih ada.
+
+Berikan juga daftar pengujian yang berhasil dan gagal.
+
+Jangan menyatakan fitur berhasil jika belum diuji.
+
+---
+
+# KETENTUAN FINAL – JANGAN MELANGGAR
+
+1. Setiap UL tetap mempunyai database spreadsheet masing-masing.
+2. Inisiasi tetap menjadi mekanisme pemilihan UL.
+3. Rotasi database berlangsung independen per UL.
+4. Data lama tidak boleh hilang.
+5. Data lama tetap dapat dicari, dilihat, diedit, dan dihapus sesuai hak akses.
+6. Data baru masuk ke spreadsheet aktif terbaru.
+7. Spreadsheet arsip tidak boleh dihapus otomatis.
+8. Semua fitur lama harus tetap berfungsi.
+9. Penggunaan internet harus dioptimalkan.
+10. Tidak boleh terjadi pencampuran data antar-UL.
+11. Jangan mengubah konfigurasi database aktif sebelum database pengganti berhasil diverifikasi.
+12. Jangan melakukan deployment atau mengubah konfigurasi produksi tanpa menjelaskan perubahan dan kebutuhan persetujuan terlebih dahulu.
+
+PRIORITAS UTAMA:
+
+KEAMANAN DATA > KETEPATAN DATA > KOMPATIBILITAS FITUR > PERFORMA > TAMPILAN.
+
+Bangun sistem yang stabil, aman, mudah dipelihara, dan siap digunakan dalam operasional I-MONEX.

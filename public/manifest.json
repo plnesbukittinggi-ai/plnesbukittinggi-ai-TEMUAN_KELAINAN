@@ -1,0 +1,23 @@
+{
+  "name": "I-MONEX : Inspeksi - Monitoring & Execution",
+  "short_name": "I-MONEX",
+  "description": "I-MONEX: Inspeksi - Monitoring & Execution PLN ES Bukittinggi",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#f8fafc",
+  "theme_color": "#003b71",
+  "icons": [
+    {
+      "src": "https://lh3.googleusercontent.com/d/11tM8sWVi2r_7CYHn4kc6t3kfUK1tWVvi",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "https://lh3.googleusercontent.com/d/11tM8sWVi2r_7CYHn4kc6t3kfUK1tWVvi",
+      "sizes": "512x512",
+      "type": "image/png"
+    }
+  ]
+}
