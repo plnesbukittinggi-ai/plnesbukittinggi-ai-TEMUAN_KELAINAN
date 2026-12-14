@@ -8,11 +8,12 @@ import {
   Tooltip 
 } from 'recharts';
 import { TemuanData, ULP, Inspector, Feeder, Pekerjaan, Keterangan, Yandal, Har, Row, MarqueeMessage } from '../types';
-import { Database, Sparkles } from 'lucide-react';
+import { Database, Sparkles, RefreshCw } from 'lucide-react';
 import { getDashboardInsights } from '../services/geminiService';
 // Fixed casing: Using ReportService (PascalCase) to match consolidated file.
 import { ReportService } from '../services/ReportService';
 import { SpreadsheetService } from '../services/spreadsheetService';
+import { filterFeedersByUlp, filterKeteranganByPekerjaan, matchesUlpRelation, normalizeText, resolveUlp } from '../utils/masterDataUtils';
 import { getDisplayImageUrl } from '../utils/image-utils';
 import DatabaseManagementView from './DatabaseManagementView';
 
@@ -31,6 +32,7 @@ interface AdminPageProps {
   onBack: () => void;
   onInisiasi?: () => void;
   onRefreshData?: () => void;
+  isSyncingMasterData?: boolean;
   onUpdateInspectors: (data: Inspector[]) => void;
   onUpdateUlp: (data: ULP[]) => void;
   onUpdateFeeders: (data: Feeder[]) => void;
@@ -71,9 +73,9 @@ const getDefaultRekapDates = () => {
 
 const AdminPage: React.FC<AdminPageProps> = ({ 
   data, ulpList, inspectors, feeders, yandalList, harList = [], rowList = [], pekerjaanList, keteranganList, marqueeMessages, currentRole, onBack,
-  onInisiasi, onRefreshData, onUpdateInspectors, onUpdateUlp, onUpdateFeeders, onUpdateYandal, onUpdateMessages, onDeleteTemuans
+  onInisiasi, onRefreshData, isSyncingMasterData = false, onUpdateInspectors, onUpdateUlp, onUpdateFeeders, onUpdateYandal, onUpdateMessages, onDeleteTemuans
 }) => {
-  const [tab, setTab] = useState<'DATA' | 'KELOLA' | 'DASHBOARD' | 'REKAP' | 'REKAP_JENIS' | 'REKAP_YANDAL' | 'REKAP_HAR_ROW' | 'HAPUS_REALISASI' | 'DATABASE'>('DASHBOARD');
+  const [tab, setTab] = useState<'DATA' | 'KELOLA' | 'DASHBOARD' | 'REKAP' | 'REKAP_FEEDER' | 'TEMUAN_HARIAN' | 'REKAP_JENIS' | 'REKAP_YANDAL' | 'REKAP_HAR_ROW' | 'HAPUS_REALISASI' | 'DATABASE'>('DASHBOARD');
   const [dataSubTab, setDataSubTab] = useState<'PLN_ES' | 'PLN'>('PLN_ES');
   
   // Historical Database Integration State (Mode 2 & Bagian 9)
@@ -117,6 +119,23 @@ const AdminPage: React.FC<AdminPageProps> = ({
   const [rekapHarRowStartDate, setRekapHarRowStartDate] = useState<string>(initialRekapDates.start);
   const [rekapHarRowEndDate, setRekapHarRowEndDate] = useState<string>(initialRekapDates.end);
 
+  // Filters for Rekap Per Feeder
+  const [rekapFeederStartDate, setRekapFeederStartDate] = useState<string>(initialRekapDates.start);
+  const [rekapFeederEndDate, setRekapFeederEndDate] = useState<string>(initialRekapDates.end);
+  const [rekapFeederUlp, setRekapFeederUlp] = useState<string>('');
+  const [rekapFeederPekerjaan, setRekapFeederPekerjaan] = useState<string>('');
+  const [rekapFeederSearch, setRekapFeederSearch] = useState<string>('');
+  const [rekapFeederShowEmpty, setRekapFeederShowEmpty] = useState<boolean>(false);
+
+  // Filters for Temuan Harian
+  const [temuanHarianStartDate, setTemuanHarianStartDate] = useState<string>(initialRekapDates.start);
+  const [temuanHarianEndDate, setTemuanHarianEndDate] = useState<string>(initialRekapDates.end);
+  const [temuanHarianUlp, setTemuanHarianUlp] = useState<string>('');
+  const [temuanHarianFeeder, setTemuanHarianFeeder] = useState<string>('');
+  const [temuanHarianPekerjaan, setTemuanHarianPekerjaan] = useState<string>('');
+  const [temuanHarianInspektor, setTemuanHarianInspektor] = useState<string>('');
+  const [selectedHarianDateKey, setSelectedHarianDateKey] = useState<string | null>(null);
+
   const [filterUlp, setFilterUlp] = useState<string>('');
   const [filterFeeder, setFilterFeeder] = useState<string>('');
   const [filterPekerjaan, setFilterPekerjaan] = useState<string>('');
@@ -145,6 +164,13 @@ const AdminPage: React.FC<AdminPageProps> = ({
     if (!dateStr) return new Date(0);
     if (dateStr instanceof Date) return dateStr;
     const s = String(dateStr).trim();
+
+    // Tangani format ISO YYYY-MM-DD secara lokal agar tidak tergeser timezone UTC
+    const isoMatch = s.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (isoMatch) {
+      return new Date(parseInt(isoMatch[1], 10), parseInt(isoMatch[2], 10) - 1, parseInt(isoMatch[3], 10));
+    }
+
     const nativeDate = new Date(s);
     if (!isNaN(nativeDate.getTime())) return nativeDate;
 
@@ -166,6 +192,37 @@ const AdminPage: React.FC<AdminPageProps> = ({
       }
     } catch (e) { return new Date(0); }
     return new Date(0);
+  };
+
+  const toLocalDateKey = (d: Date): string => {
+    const year = d.getFullYear();
+    const month = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${year}-${month}-${day}`;
+  };
+
+  const parseFilterDateStart = (isoDate: string): Date => {
+    const [y, m, d] = isoDate.split('-').map(Number);
+    if (!y || !m || !d) return new Date(0);
+    return new Date(y, m - 1, d, 0, 0, 0, 0);
+  };
+
+  const parseFilterDateEnd = (isoDate: string): Date => {
+    const [y, m, d] = isoDate.split('-').map(Number);
+    if (!y || !m || !d) return new Date(8640000000000000);
+    return new Date(y, m - 1, d, 23, 59, 59, 999);
+  };
+
+  const formatDateIndo = (dateKey: string): string => {
+    const [y, m, d] = dateKey.split('-').map(Number);
+    if (!y || !m || !d) return dateKey;
+    const dt = new Date(y, m - 1, d);
+    return dt.toLocaleDateString('id-ID', {
+      weekday: 'long',
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric'
+    });
   };
 
   const handleReset = () => {
@@ -540,6 +597,306 @@ const AdminPage: React.FC<AdminPageProps> = ({
     return [...data, ...uniqueHistorical];
   }, [data, historicalData, includeHistorical]);
 
+  // Logic for Rekap Per Feeder
+  const rekapFeederFilteredItems = useMemo(() => {
+    const start = rekapFeederStartDate ? parseFilterDateStart(rekapFeederStartDate) : null;
+    const end = rekapFeederEndDate ? parseFilterDateEnd(rekapFeederEndDate) : null;
+
+    return effectiveData.filter(item => {
+      const dDate = parseRobustDate(item.tanggal);
+      if (start && dDate < start) return false;
+      if (end && dDate > end) return false;
+      if (rekapFeederUlp && item.ulp !== rekapFeederUlp && !matchesUlpRelation(item.ulp, ulpList, rekapFeederUlp)) {
+        return false;
+      }
+      if (rekapFeederPekerjaan && item.pekerjaan !== rekapFeederPekerjaan) {
+        return false;
+      }
+      return true;
+    });
+  }, [effectiveData, rekapFeederStartDate, rekapFeederEndDate, rekapFeederUlp, rekapFeederPekerjaan, ulpList]);
+
+  const rekapFeederData = useMemo(() => {
+    const map: Record<string, {
+      key: string;
+      feeder: string;
+      ulp: string;
+      total: number;
+      belum: number;
+      sudah: number;
+      padam: number;
+      tidakIzin: number;
+      kendala: number;
+      pct: number;
+      items: TemuanData[];
+    }> = {};
+
+    const masterFeederUlpMap = new Map<string, string>();
+    feeders.forEach(f => {
+      const norm = normalizeText(f.name);
+      if (!norm) return;
+      const resolved = resolveUlp(ulpList, f.ulpId)?.name || f.ulpId || '-';
+      masterFeederUlpMap.set(norm, resolved);
+    });
+
+    rekapFeederFilteredItems.forEach(item => {
+      const feederDisplay = (item.feeder || 'Tanpa Feeder').trim();
+      const normKey = normalizeText(feederDisplay) || 'tanpa feeder';
+      if (!map[normKey]) {
+        map[normKey] = {
+          key: normKey,
+          feeder: feederDisplay,
+          ulp: item.ulp || masterFeederUlpMap.get(normKey) || '-',
+          total: 0,
+          belum: 0,
+          sudah: 0,
+          padam: 0,
+          tidakIzin: 0,
+          kendala: 0,
+          pct: 0,
+          items: []
+        };
+      }
+      const entry = map[normKey];
+      entry.total++;
+      entry.items.push(item);
+      if (item.status === 'BELUM EKSEKUSI') entry.belum++;
+      else if (item.status === 'SUDAH EKSEKUSI') entry.sudah++;
+      else if (item.status === 'BUTUH PADAM') entry.padam++;
+      else if (item.status === 'TIDAK DAPAT IZIN') entry.tidakIzin++;
+      else if (item.status === 'KENDALA MATERIAL') entry.kendala++;
+    });
+
+    if (rekapFeederShowEmpty) {
+      const candidateFeeders = rekapFeederUlp ? filterFeedersByUlp(feeders, ulpList, rekapFeederUlp) : feeders;
+      candidateFeeders.forEach(f => {
+        const normKey = normalizeText(f.name);
+        if (!normKey || map[normKey]) return;
+        const resolvedUlpName = resolveUlp(ulpList, f.ulpId)?.name || f.ulpId || '-';
+        map[normKey] = {
+          key: normKey,
+          feeder: f.name,
+          ulp: resolvedUlpName,
+          total: 0,
+          belum: 0,
+          sudah: 0,
+          padam: 0,
+          tidakIzin: 0,
+          kendala: 0,
+          pct: 0,
+          items: []
+        };
+      });
+    }
+
+    const searchLower = rekapFeederSearch.trim().toLowerCase();
+
+    return Object.values(map)
+      .map(entry => ({
+        ...entry,
+        pct: entry.total > 0 ? Math.round((entry.sudah / entry.total) * 100) : 0
+      }))
+      .filter(entry => {
+        if (!searchLower) return true;
+        return entry.feeder.toLowerCase().includes(searchLower) || entry.ulp.toLowerCase().includes(searchLower);
+      })
+      .sort((a, b) => {
+        if (b.total !== a.total) return b.total - a.total;
+        return a.feeder.localeCompare(b.feeder);
+      });
+  }, [rekapFeederFilteredItems, rekapFeederShowEmpty, rekapFeederUlp, rekapFeederSearch, feeders, ulpList]);
+
+  const handleShowFeederDetail = (feederName: string, status: string | 'ALL') => {
+    const targetNorm = normalizeText(feederName);
+    const matched = rekapFeederFilteredItems.filter(item => {
+      const feederNorm = normalizeText(item.feeder || 'Tanpa Feeder');
+      if (feederNorm !== targetNorm) return false;
+      if (status === 'ALL') return true;
+      return item.status === status;
+    });
+    setDetailPopup({
+      keterangan: `Feeder ${feederName}`,
+      status,
+      data: matched.sort((a, b) => parseRobustDate(b.tanggal).getTime() - parseRobustDate(a.tanggal).getTime())
+    });
+  };
+
+  // Logic for Temuan Harian
+  const temuanHarianFeederOptions = useMemo(() => {
+    const unique = new Set<string>();
+    const masterList = temuanHarianUlp ? filterFeedersByUlp(feeders, ulpList, temuanHarianUlp) : feeders;
+    masterList.forEach(f => {
+      if (f.name) unique.add(f.name);
+    });
+    effectiveData.forEach(item => {
+      if (!temuanHarianUlp || item.ulp === temuanHarianUlp || matchesUlpRelation(item.ulp, ulpList, temuanHarianUlp)) {
+        if (item.feeder) unique.add(item.feeder);
+      }
+    });
+    return Array.from(unique).sort();
+  }, [feeders, ulpList, effectiveData, temuanHarianUlp]);
+
+  const temuanHarianInspectorOptions = useMemo(() => {
+    const unique = new Set<string>();
+    inspectors.forEach(i => {
+      if (i.name) unique.add(i.name);
+    });
+    effectiveData.forEach(item => {
+      if (item.inspektor1) unique.add(item.inspektor1);
+      if (item.inspektor2 && item.inspektor2 !== '-') unique.add(item.inspektor2);
+    });
+    return Array.from(unique).sort();
+  }, [inspectors, effectiveData]);
+
+  const temuanHarianFilteredItems = useMemo(() => {
+    const start = temuanHarianStartDate ? parseFilterDateStart(temuanHarianStartDate) : null;
+    const end = temuanHarianEndDate ? parseFilterDateEnd(temuanHarianEndDate) : null;
+
+    return effectiveData.filter(item => {
+      const dDate = parseRobustDate(item.tanggal);
+      if (dDate.getTime() <= 0 || isNaN(dDate.getTime())) return false;
+      if (start && dDate < start) return false;
+      if (end && dDate > end) return false;
+      if (temuanHarianUlp && item.ulp !== temuanHarianUlp && !matchesUlpRelation(item.ulp, ulpList, temuanHarianUlp)) {
+        return false;
+      }
+      if (temuanHarianFeeder && normalizeText(item.feeder) !== normalizeText(temuanHarianFeeder)) {
+        return false;
+      }
+      if (temuanHarianPekerjaan && item.pekerjaan !== temuanHarianPekerjaan) {
+        return false;
+      }
+      if (temuanHarianInspektor) {
+        const targetInsp = normalizeText(temuanHarianInspektor);
+        const matchInsp1 = normalizeText(item.inspektor1) === targetInsp;
+        const matchInsp2 = normalizeText(item.inspektor2) === targetInsp;
+        if (!matchInsp1 && !matchInsp2) return false;
+      }
+      return true;
+    });
+  }, [
+    effectiveData,
+    temuanHarianStartDate,
+    temuanHarianEndDate,
+    temuanHarianUlp,
+    temuanHarianFeeder,
+    temuanHarianPekerjaan,
+    temuanHarianInspektor,
+    ulpList
+  ]);
+
+  const temuanHarianData = useMemo(() => {
+    const dayMap: Record<string, {
+      dateKey: string;
+      dateLabel: string;
+      ulps: Set<string>;
+      feeders: Set<string>;
+      inspectors: Set<string>;
+      total: number;
+      belum: number;
+      sudah: number;
+      padam: number;
+      tidakIzin: number;
+      kendala: number;
+      items: TemuanData[];
+    }> = {};
+
+    temuanHarianFilteredItems.forEach(item => {
+      const dDate = parseRobustDate(item.tanggal);
+      if (dDate.getTime() <= 0 || isNaN(dDate.getTime())) return;
+      const dateKey = toLocalDateKey(dDate);
+      if (!dayMap[dateKey]) {
+        dayMap[dateKey] = {
+          dateKey,
+          dateLabel: formatDateIndo(dateKey),
+          ulps: new Set<string>(),
+          feeders: new Set<string>(),
+          inspectors: new Set<string>(),
+          total: 0,
+          belum: 0,
+          sudah: 0,
+          padam: 0,
+          tidakIzin: 0,
+          kendala: 0,
+          items: []
+        };
+      }
+      const group = dayMap[dateKey];
+      group.total++;
+      group.items.push(item);
+      if (item.ulp) group.ulps.add(item.ulp);
+      if (item.feeder) group.feeders.add(item.feeder);
+      if (item.inspektor1) group.inspectors.add(item.inspektor1);
+      if (item.inspektor2 && item.inspektor2 !== '-') group.inspectors.add(item.inspektor2);
+
+      if (item.status === 'BELUM EKSEKUSI') group.belum++;
+      else if (item.status === 'SUDAH EKSEKUSI') group.sudah++;
+      else if (item.status === 'BUTUH PADAM') group.padam++;
+      else if (item.status === 'TIDAK DAPAT IZIN') group.tidakIzin++;
+      else if (item.status === 'KENDALA MATERIAL') group.kendala++;
+    });
+
+    return Object.values(dayMap)
+      .map(g => {
+        const ulpArr = Array.from(g.ulps).sort();
+        const feederArr = Array.from(g.feeders).sort();
+        const inspArr = Array.from(g.inspectors).sort();
+        const sortedItems = [...g.items].sort(
+          (a, b) => parseRobustDate(b.tanggal).getTime() - parseRobustDate(a.tanggal).getTime()
+        );
+        return {
+          dateKey: g.dateKey,
+          dateLabel: g.dateLabel,
+          ulps: ulpArr,
+          feeders: feederArr,
+          inspectors: inspArr,
+          ulpSummary: ulpArr.join(', ') || '-',
+          feederSummary: feederArr.join(', ') || '-',
+          inspectorSummary: inspArr.join(', ') || '-',
+          total: g.total,
+          belum: g.belum,
+          sudah: g.sudah,
+          padam: g.padam,
+          tidakIzin: g.tidakIzin,
+          kendala: g.kendala,
+          items: sortedItems
+        };
+      })
+      .sort((a, b) => b.dateKey.localeCompare(a.dateKey));
+  }, [temuanHarianFilteredItems]);
+
+  const selectedHarianGroup = useMemo(() => {
+    if (temuanHarianData.length === 0) return null;
+    if (selectedHarianDateKey) {
+      const matched = temuanHarianData.find(d => d.dateKey === selectedHarianDateKey);
+      if (matched) return matched;
+    }
+    return temuanHarianData[0];
+  }, [temuanHarianData, selectedHarianDateKey]);
+
+  const todayTemuanCount = useMemo(() => {
+    const todayKey = toLocalDateKey(new Date());
+    return effectiveData.filter(item => {
+      const dDate = parseRobustDate(item.tanggal);
+      if (dDate.getTime() <= 0 || isNaN(dDate.getTime())) return false;
+      if (toLocalDateKey(dDate) !== todayKey) return false;
+      if (temuanHarianUlp && item.ulp !== temuanHarianUlp && !matchesUlpRelation(item.ulp, ulpList, temuanHarianUlp)) {
+        return false;
+      }
+      return true;
+    }).length;
+  }, [effectiveData, temuanHarianUlp, ulpList]);
+
+  const handleShowHarianDetail = (dateKey: string, dateLabel: string, status: string | 'ALL') => {
+    const dayRow = temuanHarianData.find(d => d.dateKey === dateKey);
+    const items = (dayRow ? dayRow.items : []).filter(item => status === 'ALL' || item.status === status);
+    setDetailPopup({
+      keterangan: `Temuan Tanggal ${dateLabel}`,
+      status,
+      data: items
+    });
+  };
+
   const filteredAndSortedData = useMemo(() => {
     const filtered = effectiveData.filter(item => {
       // Sub-tab filter: DATA PLN ES is non-PLN inspector, DATA PLN is PLN inspector
@@ -645,6 +1002,50 @@ const AdminPage: React.FC<AdminPageProps> = ({
     } catch (error) {
       console.error(error);
       alert("Gagal mengunduh file Excel Rekap Jenis Temuan.");
+    } finally {
+      setIsExporting(false);
+    }
+  };
+
+  const handleExportFeederExcel = async () => {
+    if (rekapFeederData.length === 0) {
+      alert("Tidak ada data rekap per feeder untuk diexport.");
+      return;
+    }
+    setIsExporting(true);
+    try {
+      await ReportService.downloadFeederExcel(rekapFeederData, {
+        start: rekapFeederStartDate,
+        end: rekapFeederEndDate,
+        ulp: rekapFeederUlp,
+        pekerjaan: rekapFeederPekerjaan
+      });
+    } catch (error) {
+      console.error(error);
+      alert("Gagal mengunduh file Excel Rekap Per Feeder.");
+    } finally {
+      setIsExporting(false);
+    }
+  };
+
+  const handleExportHarianExcel = async () => {
+    if (temuanHarianData.length === 0) {
+      alert("Tidak ada data temuan harian untuk diexport.");
+      return;
+    }
+    setIsExporting(true);
+    try {
+      await ReportService.downloadHarianExcel(temuanHarianData, {
+        start: temuanHarianStartDate,
+        end: temuanHarianEndDate,
+        ulp: temuanHarianUlp,
+        feeder: temuanHarianFeeder,
+        pekerjaan: temuanHarianPekerjaan,
+        inspektor: temuanHarianInspektor
+      });
+    } catch (error) {
+      console.error(error);
+      alert("Gagal mengunduh file Excel Temuan Harian.");
     } finally {
       setIsExporting(false);
     }
@@ -802,15 +1203,13 @@ const AdminPage: React.FC<AdminPageProps> = ({
 
   const currentFilteredKeteranganInData = useMemo(() => {
     if (!filterPekerjaan) return keteranganList;
-    const selectedPekId = pekerjaanList.find(p => p.name === filterPekerjaan)?.id;
-    if (!selectedPekId) return keteranganList;
-    return keteranganList.filter(k => k.idPekerjaan === selectedPekId);
+    return filterKeteranganByPekerjaan(keteranganList, pekerjaanList, undefined, filterPekerjaan);
   }, [filterPekerjaan, pekerjaanList, keteranganList]);
 
   return (
     <div className="pb-10">
       <div className="flex flex-wrap items-center justify-between gap-3 sm:gap-4 mb-8">
-        <div className="flex items-center gap-2 sm:gap-3">
+        <div className="flex flex-wrap items-center gap-2 sm:gap-3">
           <button onClick={onBack} className="flex items-center gap-2 px-3.5 sm:px-4 py-2.5 bg-white border border-slate-200 rounded-xl shadow-sm hover:bg-slate-50 active:scale-95 transition-all group">
             <span className="text-sm font-black text-slate-900 group-hover:-translate-x-1 transition-transform">←</span>
             <span className="text-[9px] font-black text-slate-900 uppercase tracking-widest">Logout</span>
@@ -825,6 +1224,18 @@ const AdminPage: React.FC<AdminPageProps> = ({
               <span className="text-[9px] font-black uppercase tracking-widest">Inisiasi</span>
             </button>
           )}
+          {onRefreshData && (
+            <button 
+              type="button"
+              onClick={onRefreshData}
+              disabled={isSyncingMasterData}
+              title="Muat ulang data & master data tanpa logout"
+              className="flex items-center gap-1.5 px-3.5 sm:px-4 py-2.5 bg-white hover:bg-blue-50 text-[#003b71] border border-blue-200 rounded-xl shadow-sm active:scale-95 transition-all text-[9px] font-black uppercase tracking-widest disabled:opacity-60 cursor-pointer"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${isSyncingMasterData ? 'animate-spin text-blue-600' : ''}`} />
+              <span>{isSyncingMasterData ? 'Memuat...' : 'Muat Ulang Data'}</span>
+            </button>
+          )}
         </div>
         <div className="flex-1 min-w-[200px] text-right sm:text-left">
           <h2 className="text-xl font-black text-slate-900 tracking-tight">Panel Admin</h2>
@@ -836,6 +1247,8 @@ const AdminPage: React.FC<AdminPageProps> = ({
         {[
           { id: 'DASHBOARD', label: 'DASHBOARD' },
           { id: 'REKAP', label: 'REKAP INSPEKTOR' },
+          { id: 'REKAP_FEEDER', label: 'REKAP PER FEEDER' },
+          { id: 'TEMUAN_HARIAN', label: 'TEMUAN HARIAN' },
           { id: 'REKAP_JENIS', label: 'REKAP JENIS TEMUAN' },
           { id: 'REKAP_YANDAL', label: 'REKAP YANDAL' },
           { id: 'REKAP_HAR_ROW', label: 'REKAP HAR / ROW' },
@@ -1407,6 +1820,610 @@ const AdminPage: React.FC<AdminPageProps> = ({
         </div>
       )}
 
+      {tab === 'REKAP_FEEDER' && (
+        <div className="space-y-6 animate-fade-in">
+          <div className="bg-white p-6 rounded-[2rem] border border-slate-100 shadow-sm space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <span className="w-1.5 h-4 bg-blue-600 rounded-full"></span>
+                <p className="text-[11px] font-black text-slate-800 uppercase tracking-widest">Filter Rekap Per Feeder</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  const dates = getDefaultRekapDates();
+                  setRekapFeederStartDate(dates.start);
+                  setRekapFeederEndDate(dates.end);
+                  setRekapFeederUlp('');
+                  setRekapFeederPekerjaan('');
+                  setRekapFeederSearch('');
+                  setRekapFeederShowEmpty(false);
+                }}
+                className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-600 rounded-xl text-[9px] font-black uppercase tracking-widest transition-all"
+              >
+                Reset Filter
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 items-end">
+              <div className="space-y-1">
+                <label className="text-[9px] font-black text-slate-400 uppercase tracking-widest ml-1">Mulai Tanggal</label>
+                <input
+                  type="date"
+                  value={rekapFeederStartDate}
+                  onChange={(e) => setRekapFeederStartDate(e.target.value)}
+                  className="w-full p-3 bg-slate-50 border border-slate-100 rounded-xl text-[11px] font-bold outline-none focus:ring-2 focus:ring-blue-500/20"
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="text-[9px] font-black text-slate-400 uppercase tracking-widest ml-1">Sampai Tanggal</label>
+                <input
+                  type="date"
+                  value={rekapFeederEndDate}
+                  onChange={(e) => setRekapFeederEndDate(e.target.value)}
+                  className="w-full p-3 bg-slate-50 border border-slate-100 rounded-xl text-[11px] font-bold outline-none focus:ring-2 focus:ring-blue-500/20"
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="text-[9px] font-black text-slate-400 uppercase tracking-widest ml-1">Unit Pelaksana (ULP)</label>
+                <select
+                  value={rekapFeederUlp}
+                  onChange={(e) => setRekapFeederUlp(e.target.value)}
+                  className="w-full p-3 bg-slate-50 border border-slate-100 rounded-xl text-[11px] font-bold outline-none focus:ring-2 focus:ring-blue-500/20"
+                >
+                  <option value="">Semua ULP</option>
+                  {ulpList.map(u => <option key={u.id} value={u.name}>{u.name}</option>)}
+                </select>
+              </div>
+              <div className="space-y-1">
+                <label className="text-[9px] font-black text-slate-400 uppercase tracking-widest ml-1">Bidang Pekerjaan</label>
+                <select
+                  value={rekapFeederPekerjaan}
+                  onChange={(e) => setRekapFeederPekerjaan(e.target.value)}
+                  className="w-full p-3 bg-slate-50 border border-slate-100 rounded-xl text-[11px] font-bold outline-none focus:ring-2 focus:ring-blue-500/20"
+                >
+                  <option value="">Semua Pekerjaan</option>
+                  {pekerjaanList.map(p => <option key={p.id} value={p.name}>{p.name}</option>)}
+                </select>
+              </div>
+              <div className="space-y-1">
+                <label className="text-[9px] font-black text-slate-400 uppercase tracking-widest ml-1">Cari Feeder</label>
+                <input
+                  type="text"
+                  placeholder="Nama feeder..."
+                  value={rekapFeederSearch}
+                  onChange={(e) => setRekapFeederSearch(e.target.value)}
+                  className="w-full p-3 bg-slate-50 border border-slate-100 rounded-xl text-[11px] font-bold outline-none uppercase focus:ring-2 focus:ring-blue-500/20"
+                />
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2.5 pt-1">
+              <input
+                type="checkbox"
+                id="toggleShowEmptyFeeder"
+                checked={rekapFeederShowEmpty}
+                onChange={(e) => setRekapFeederShowEmpty(e.target.checked)}
+                className="w-4 h-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
+              />
+              <label htmlFor="toggleShowEmptyFeeder" className="text-[10px] font-bold text-slate-500 uppercase tracking-wider cursor-pointer select-none">
+                Tampilkan juga feeder master dengan 0 temuan pada periode ini
+              </label>
+            </div>
+          </div>
+
+          {(() => {
+            const totalTemuan = rekapFeederData.reduce((s, r) => s + r.total, 0);
+            const totalSudah = rekapFeederData.reduce((s, r) => s + r.sudah, 0);
+            const totalOutstanding = totalTemuan - totalSudah;
+            const overallPct = totalTemuan > 0 ? Math.round((totalSudah / totalTemuan) * 100) : 0;
+
+            return (
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+                <div className="bg-white p-5 rounded-[1.75rem] border border-slate-100 shadow-sm">
+                  <p className="text-[9px] font-black text-slate-400 uppercase tracking-widest">Jumlah Feeder</p>
+                  <p className="text-2xl font-black text-slate-900 mt-1">{rekapFeederData.length}</p>
+                  <p className="text-[9px] font-bold text-slate-400 mt-0.5 uppercase">Penyulang terdata</p>
+                </div>
+                <div className="bg-blue-600 p-5 rounded-[1.75rem] shadow-lg text-white">
+                  <p className="text-[9px] font-black text-blue-100 uppercase tracking-widest">Total Temuan</p>
+                  <p className="text-2xl font-black mt-1">{totalTemuan}</p>
+                  <p className="text-[9px] font-bold text-blue-100 mt-0.5 uppercase">Periode terpilih</p>
+                </div>
+                <div className="bg-emerald-600 p-5 rounded-[1.75rem] shadow-lg text-white">
+                  <p className="text-[9px] font-black text-emerald-100 uppercase tracking-widest">Sudah Eksekusi</p>
+                  <p className="text-2xl font-black mt-1">{totalSudah} <span className="text-sm opacity-85">({overallPct}%)</span></p>
+                  <p className="text-[9px] font-bold text-emerald-100 mt-0.5 uppercase">Realisasi selesai</p>
+                </div>
+                <div className="bg-amber-500 p-5 rounded-[1.75rem] shadow-lg text-slate-900">
+                  <p className="text-[9px] font-black text-amber-950 uppercase tracking-widest">Belum / Kendala</p>
+                  <p className="text-2xl font-black mt-1">{totalOutstanding}</p>
+                  <p className="text-[9px] font-bold text-amber-950/80 mt-0.5 uppercase">Perlu tindak lanjut</p>
+                </div>
+              </div>
+            );
+          })()}
+
+          <div className="bg-white rounded-[2rem] border border-slate-200 shadow-xl overflow-hidden">
+            <div className="p-6 border-b border-slate-100 flex flex-col sm:flex-row gap-4 justify-between items-start sm:items-center bg-slate-50/40">
+              <div>
+                <h3 className="text-sm font-black text-slate-900 tracking-tight flex items-center gap-2 uppercase">
+                  <span className="w-1.5 h-4 bg-blue-600 rounded-full"></span>
+                  Rekapitulasi Temuan Per Feeder
+                </h3>
+                <p className="text-[9px] text-slate-400 font-bold uppercase tracking-widest mt-0.5">Klik angka pada kolom untuk melihat rincian temuan per feeder</p>
+              </div>
+              <div className="flex items-center gap-3 w-full sm:w-auto justify-end">
+                <button
+                  onClick={handleExportFeederExcel}
+                  disabled={isExporting}
+                  className={`px-4 py-2.5 text-[10px] font-black rounded-xl transition-all uppercase tracking-widest flex items-center gap-2 shadow-md ${
+                    isExporting
+                      ? 'bg-slate-100 text-slate-400 cursor-not-allowed'
+                      : 'bg-emerald-600 text-white hover:bg-emerald-700 active:scale-95'
+                  }`}
+                >
+                  {isExporting ? '⏳ EXPORTING...' : '📗 EXPORT EXCEL'}
+                </button>
+                <div className="px-3 py-1.5 bg-blue-50 border border-blue-100 rounded-full shrink-0">
+                  <span className="text-[10px] font-black text-blue-700 uppercase tracking-widest">{rekapFeederData.length} Feeder</span>
+                </div>
+              </div>
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse min-w-[920px]">
+                <thead>
+                  <tr className="bg-slate-900 text-white">
+                    <th className="p-4 text-[9px] font-black uppercase tracking-wider text-center w-14 border-r border-white/10">No</th>
+                    <th className="p-4 text-[9px] font-black uppercase tracking-wider border-r border-white/10">Feeder / Penyulang</th>
+                    <th className="p-4 text-[9px] font-black uppercase tracking-wider border-r border-white/10">ULP</th>
+                    <th className="p-4 text-[9px] font-black uppercase tracking-wider text-center border-r border-white/10">Jumlah</th>
+                    <th className="p-4 text-[9px] font-black uppercase tracking-wider text-center border-r border-white/10">Belum</th>
+                    <th className="p-4 text-[9px] font-black uppercase tracking-wider text-center border-r border-white/10">Sudah</th>
+                    <th className="p-4 text-[9px] font-black uppercase tracking-wider text-center border-r border-white/10">Padam</th>
+                    <th className="p-4 text-[9px] font-black uppercase tracking-wider text-center border-r border-white/10">Tdk Izin</th>
+                    <th className="p-4 text-[9px] font-black uppercase tracking-wider text-center border-r border-white/10">Kendala</th>
+                    <th className="p-4 text-[9px] font-black uppercase tracking-wider text-center w-36">Progress</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {rekapFeederData.length > 0 ? (
+                    rekapFeederData.map((row, idx) => (
+                      <tr key={row.key} className="hover:bg-slate-50 transition-colors">
+                        <td className="p-4 text-[10px] font-black text-slate-400 text-center border-r border-slate-50">{idx + 1}</td>
+                        <td className="p-4 text-[11px] font-black text-slate-900 uppercase tracking-tight">{row.feeder}</td>
+                        <td className="p-4">
+                          <span className="px-2 py-1 bg-slate-100 text-slate-600 rounded-md text-[9px] font-black uppercase tracking-wider">{row.ulp}</span>
+                        </td>
+                        <td
+                          onClick={() => row.total > 0 && handleShowFeederDetail(row.feeder, 'ALL')}
+                          className={`p-4 text-[11px] font-black text-center bg-slate-50/60 border-x border-slate-100 transition-all ${row.total > 0 ? 'cursor-pointer hover:bg-blue-50 hover:text-blue-700' : 'text-slate-300'}`}
+                        >
+                          {row.total}
+                        </td>
+                        <td
+                          onClick={() => row.belum > 0 && handleShowFeederDetail(row.feeder, 'BELUM EKSEKUSI')}
+                          className={`p-4 text-[10px] font-bold text-center transition-all ${row.belum > 0 ? 'text-indigo-600 cursor-pointer hover:bg-indigo-50' : 'text-slate-300'}`}
+                        >
+                          {row.belum}
+                        </td>
+                        <td
+                          onClick={() => row.sudah > 0 && handleShowFeederDetail(row.feeder, 'SUDAH EKSEKUSI')}
+                          className={`p-4 text-[10px] font-bold text-center transition-all ${row.sudah > 0 ? 'text-emerald-600 cursor-pointer hover:bg-emerald-50' : 'text-slate-300'}`}
+                        >
+                          {row.sudah}
+                        </td>
+                        <td
+                          onClick={() => row.padam > 0 && handleShowFeederDetail(row.feeder, 'BUTUH PADAM')}
+                          className={`p-4 text-[10px] font-bold text-center transition-all ${row.padam > 0 ? 'text-amber-600 cursor-pointer hover:bg-amber-50' : 'text-slate-300'}`}
+                        >
+                          {row.padam}
+                        </td>
+                        <td
+                          onClick={() => row.tidakIzin > 0 && handleShowFeederDetail(row.feeder, 'TIDAK DAPAT IZIN')}
+                          className={`p-4 text-[10px] font-bold text-center transition-all ${row.tidakIzin > 0 ? 'text-orange-600 cursor-pointer hover:bg-orange-50' : 'text-slate-300'}`}
+                        >
+                          {row.tidakIzin}
+                        </td>
+                        <td
+                          onClick={() => row.kendala > 0 && handleShowFeederDetail(row.feeder, 'KENDALA MATERIAL')}
+                          className={`p-4 text-[10px] font-bold text-center transition-all ${row.kendala > 0 ? 'text-red-600 cursor-pointer hover:bg-red-50' : 'text-slate-300'}`}
+                        >
+                          {row.kendala}
+                        </td>
+                        <td className="p-4">
+                          <div className="flex items-center gap-2">
+                            <div className="flex-1 bg-slate-100 h-2 rounded-full overflow-hidden">
+                              <div
+                                className={`h-full transition-all duration-500 ${
+                                  row.pct >= 80 ? 'bg-emerald-500' : row.pct >= 40 ? 'bg-amber-500' : 'bg-indigo-500'
+                                }`}
+                                style={{ width: `${row.pct}%` }}
+                              ></div>
+                            </div>
+                            <span className="text-[10px] font-black text-slate-700 w-9 text-right">{row.pct}%</span>
+                          </div>
+                        </td>
+                      </tr>
+                    ))
+                  ) : (
+                    <tr>
+                      <td colSpan={10} className="p-20 text-center text-[10px] font-bold text-slate-400 uppercase italic">
+                        Tidak ada data feeder untuk filter terpilih
+                      </td>
+                    </tr>
+                  )}
+                  {rekapFeederData.length > 0 && (() => {
+                    const tot = rekapFeederData.reduce((s, r) => s + r.total, 0);
+                    const sdh = rekapFeederData.reduce((s, r) => s + r.sudah, 0);
+                    const totPct = tot > 0 ? Math.round((sdh / tot) * 100) : 0;
+                    return (
+                      <tr className="bg-slate-900 text-white font-black">
+                        <td colSpan={3} className="p-4 text-[10px] uppercase tracking-widest">Total Keseluruhan</td>
+                        <td className="p-4 text-[11px] text-center border-x border-white/10">{tot}</td>
+                        <td className="p-4 text-[11px] text-center">{rekapFeederData.reduce((s, r) => s + r.belum, 0)}</td>
+                        <td className="p-4 text-[11px] text-center">{sdh}</td>
+                        <td className="p-4 text-[11px] text-center">{rekapFeederData.reduce((s, r) => s + r.padam, 0)}</td>
+                        <td className="p-4 text-[11px] text-center">{rekapFeederData.reduce((s, r) => s + r.tidakIzin, 0)}</td>
+                        <td className="p-4 text-[11px] text-center">{rekapFeederData.reduce((s, r) => s + r.kendala, 0)}</td>
+                        <td className="p-4 text-[11px] text-center text-emerald-300">{totPct}%</td>
+                      </tr>
+                    );
+                  })()}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {tab === 'TEMUAN_HARIAN' && (
+        <div className="space-y-6 animate-fade-in">
+          <div className="bg-white p-6 rounded-[2rem] border border-slate-100 shadow-sm space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <span className="w-1.5 h-4 bg-indigo-600 rounded-full"></span>
+                <p className="text-[11px] font-black text-slate-800 uppercase tracking-widest">Filter Temuan Harian</p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const todayKey = toLocalDateKey(new Date());
+                    setTemuanHarianStartDate(todayKey);
+                    setTemuanHarianEndDate(todayKey);
+                    setSelectedHarianDateKey(todayKey);
+                  }}
+                  className="px-3 py-1.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 rounded-xl text-[9px] font-black uppercase tracking-widest transition-all"
+                >
+                  Hari Ini
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const now = new Date();
+                    const past = new Date(now);
+                    past.setDate(now.getDate() - 6);
+                    setTemuanHarianStartDate(toLocalDateKey(past));
+                    setTemuanHarianEndDate(toLocalDateKey(now));
+                    setSelectedHarianDateKey(null);
+                  }}
+                  className="px-3 py-1.5 bg-blue-50 hover:bg-blue-100 text-blue-700 rounded-xl text-[9px] font-black uppercase tracking-widest transition-all"
+                >
+                  7 Hari Terakhir
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const dates = getDefaultRekapDates();
+                    setTemuanHarianStartDate(dates.start);
+                    setTemuanHarianEndDate(dates.end);
+                    setTemuanHarianUlp('');
+                    setTemuanHarianFeeder('');
+                    setTemuanHarianPekerjaan('');
+                    setTemuanHarianInspektor('');
+                    setSelectedHarianDateKey(null);
+                  }}
+                  className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-600 rounded-xl text-[9px] font-black uppercase tracking-widest transition-all"
+                >
+                  Reset Bulan Ini
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+              <div className="grid grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <label className="text-[9px] font-black text-slate-400 uppercase tracking-widest ml-1">Tgl Mulai</label>
+                  <input
+                    type="date"
+                    value={temuanHarianStartDate}
+                    onChange={(e) => { setTemuanHarianStartDate(e.target.value); setSelectedHarianDateKey(null); }}
+                    className="w-full p-3 bg-slate-50 border border-slate-100 rounded-xl text-[11px] font-bold outline-none focus:ring-2 focus:ring-indigo-500/20"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="text-[9px] font-black text-slate-400 uppercase tracking-widest ml-1">Tgl Akhir</label>
+                  <input
+                    type="date"
+                    value={temuanHarianEndDate}
+                    onChange={(e) => { setTemuanHarianEndDate(e.target.value); setSelectedHarianDateKey(null); }}
+                    className="w-full p-3 bg-slate-50 border border-slate-100 rounded-xl text-[11px] font-bold outline-none focus:ring-2 focus:ring-indigo-500/20"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <label className="text-[9px] font-black text-slate-400 uppercase tracking-widest ml-1">ULP</label>
+                  <select
+                    value={temuanHarianUlp}
+                    onChange={(e) => { setTemuanHarianUlp(e.target.value); setTemuanHarianFeeder(''); }}
+                    className="w-full p-3 bg-slate-50 border border-slate-100 rounded-xl text-[11px] font-bold outline-none focus:ring-2 focus:ring-indigo-500/20"
+                  >
+                    <option value="">Semua ULP</option>
+                    {ulpList.map(u => <option key={u.id} value={u.name}>{u.name}</option>)}
+                  </select>
+                </div>
+                <div className="space-y-1">
+                  <label className="text-[9px] font-black text-slate-400 uppercase tracking-widest ml-1">Feeder</label>
+                  <select
+                    value={temuanHarianFeeder}
+                    onChange={(e) => setTemuanHarianFeeder(e.target.value)}
+                    className="w-full p-3 bg-slate-50 border border-slate-100 rounded-xl text-[11px] font-bold outline-none focus:ring-2 focus:ring-indigo-500/20"
+                  >
+                    <option value="">Semua Feeder</option>
+                    {temuanHarianFeederOptions.map(f => <option key={f} value={f}>{f}</option>)}
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <label className="text-[9px] font-black text-slate-400 uppercase tracking-widest ml-1">Pekerjaan</label>
+                  <select
+                    value={temuanHarianPekerjaan}
+                    onChange={(e) => setTemuanHarianPekerjaan(e.target.value)}
+                    className="w-full p-3 bg-slate-50 border border-slate-100 rounded-xl text-[11px] font-bold outline-none focus:ring-2 focus:ring-indigo-500/20"
+                  >
+                    <option value="">Semua Pekerjaan</option>
+                    {pekerjaanList.map(p => <option key={p.id} value={p.name}>{p.name}</option>)}
+                  </select>
+                </div>
+                <div className="space-y-1">
+                  <label className="text-[9px] font-black text-slate-400 uppercase tracking-widest ml-1">Inspektor</label>
+                  <select
+                    value={temuanHarianInspektor}
+                    onChange={(e) => setTemuanHarianInspektor(e.target.value)}
+                    className="w-full p-3 bg-slate-50 border border-slate-100 rounded-xl text-[11px] font-bold outline-none focus:ring-2 focus:ring-indigo-500/20"
+                  >
+                    <option value="">Semua Inspektor</option>
+                    {temuanHarianInspectorOptions.map(name => <option key={name} value={name}>{name}</option>)}
+                  </select>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {(() => {
+            const totalDays = temuanHarianData.length;
+            const totalTemuan = temuanHarianFilteredItems.length;
+            const avgPerDay = totalDays > 0 ? Math.round((totalTemuan / totalDays) * 10) / 10 : 0;
+
+            return (
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+                <div className="bg-white p-5 rounded-[1.75rem] border border-slate-100 shadow-sm">
+                  <p className="text-[9px] font-black text-slate-400 uppercase tracking-widest">Hari Aktif Inspeksi</p>
+                  <p className="text-2xl font-black text-slate-900 mt-1">{totalDays}</p>
+                  <p className="text-[9px] font-bold text-slate-400 mt-0.5 uppercase">Hari dengan temuan</p>
+                </div>
+                <div className="bg-indigo-600 p-5 rounded-[1.75rem] shadow-lg text-white">
+                  <p className="text-[9px] font-black text-indigo-100 uppercase tracking-widest">Total Temuan Periode</p>
+                  <p className="text-2xl font-black mt-1">{totalTemuan}</p>
+                  <p className="text-[9px] font-bold text-indigo-100 mt-0.5 uppercase">Sesuai filter aktif</p>
+                </div>
+                <div className="bg-blue-600 p-5 rounded-[1.75rem] shadow-lg text-white">
+                  <p className="text-[9px] font-black text-blue-100 uppercase tracking-widest">Rata-Rata / Hari</p>
+                  <p className="text-2xl font-black mt-1">{avgPerDay}</p>
+                  <p className="text-[9px] font-bold text-blue-100 mt-0.5 uppercase">Temuan per hari aktif</p>
+                </div>
+                <div className="bg-emerald-600 p-5 rounded-[1.75rem] shadow-lg text-white">
+                  <p className="text-[9px] font-black text-emerald-100 uppercase tracking-widest">Temuan Hari Ini</p>
+                  <p className="text-2xl font-black mt-1">{todayTemuanCount}</p>
+                  <p className="text-[9px] font-bold text-emerald-100 mt-0.5 uppercase">{formatDateIndo(toLocalDateKey(new Date()))}</p>
+                </div>
+              </div>
+            );
+          })()}
+
+          <div className="bg-white rounded-[2rem] border border-slate-200 shadow-xl overflow-hidden">
+            <div className="p-6 border-b border-slate-100 flex flex-col sm:flex-row gap-4 justify-between items-start sm:items-center bg-slate-50/40">
+              <div>
+                <h3 className="text-sm font-black text-slate-900 tracking-tight flex items-center gap-2 uppercase">
+                  <span className="w-1.5 h-4 bg-indigo-600 rounded-full"></span>
+                  Rekapitulasi Temuan Harian
+                </h3>
+                <p className="text-[9px] text-slate-400 font-bold uppercase tracking-widest mt-0.5">Klik tanggal untuk pratinjau daftar atau klik angka status untuk detail popup</p>
+              </div>
+              <div className="flex items-center gap-3 w-full sm:w-auto justify-end">
+                <button
+                  onClick={handleExportHarianExcel}
+                  disabled={isExporting}
+                  className={`px-4 py-2.5 text-[10px] font-black rounded-xl transition-all uppercase tracking-widest flex items-center gap-2 shadow-md ${
+                    isExporting
+                      ? 'bg-slate-100 text-slate-400 cursor-not-allowed'
+                      : 'bg-emerald-600 text-white hover:bg-emerald-700 active:scale-95'
+                  }`}
+                >
+                  {isExporting ? '⏳ EXPORTING...' : '📗 EXPORT EXCEL'}
+                </button>
+                <div className="px-3 py-1.5 bg-indigo-50 border border-indigo-100 rounded-full shrink-0">
+                  <span className="text-[10px] font-black text-indigo-700 uppercase tracking-widest">{temuanHarianData.length} Hari</span>
+                </div>
+              </div>
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse min-w-[960px]">
+                <thead>
+                  <tr className="bg-indigo-700 text-white">
+                    <th className="p-4 text-[9px] font-black uppercase tracking-wider border-r border-white/10">Tanggal</th>
+                    <th className="p-4 text-[9px] font-black uppercase tracking-wider border-r border-white/10">ULP &amp; Feeder</th>
+                    <th className="p-4 text-[9px] font-black uppercase tracking-wider border-r border-white/10">Inspektor Aktif</th>
+                    <th className="p-4 text-[9px] font-black uppercase tracking-wider text-center border-r border-white/10">Total</th>
+                    <th className="p-4 text-[9px] font-black uppercase tracking-wider text-center border-r border-white/10">Belum</th>
+                    <th className="p-4 text-[9px] font-black uppercase tracking-wider text-center border-r border-white/10">Sudah</th>
+                    <th className="p-4 text-[9px] font-black uppercase tracking-wider text-center border-r border-white/10">Padam</th>
+                    <th className="p-4 text-[9px] font-black uppercase tracking-wider text-center border-r border-white/10">Tdk Izin</th>
+                    <th className="p-4 text-[9px] font-black uppercase tracking-wider text-center">Kendala</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {temuanHarianData.length > 0 ? (
+                    temuanHarianData.map((row) => {
+                      const isSelected = selectedHarianGroup?.dateKey === row.dateKey;
+                      return (
+                        <tr
+                          key={row.dateKey}
+                          onClick={() => setSelectedHarianDateKey(row.dateKey)}
+                          className={`transition-colors cursor-pointer ${isSelected ? 'bg-indigo-50/70' : 'hover:bg-slate-50'}`}
+                        >
+                          <td className="p-4">
+                            <p className="text-[11px] font-black text-slate-900 uppercase tracking-tight">{row.dateLabel}</p>
+                            <p className="text-[9px] font-bold text-slate-400 mt-0.5">{row.dateKey}</p>
+                          </td>
+                          <td className="p-4">
+                            <div className="flex flex-wrap gap-1 mb-1">
+                              {row.ulps.map(u => (
+                                <span key={u} className="px-2 py-0.5 bg-slate-100 text-slate-700 rounded text-[8px] font-black uppercase">{u}</span>
+                              ))}
+                            </div>
+                            <p className="text-[9px] font-bold text-slate-500 uppercase line-clamp-1">
+                              {row.feeders.length} Feeder: {row.feederSummary}
+                            </p>
+                          </td>
+                          <td className="p-4">
+                            <p className="text-[10px] font-bold text-slate-700 uppercase line-clamp-2">{row.inspectorSummary}</p>
+                          </td>
+                          <td
+                            onClick={(e) => { e.stopPropagation(); handleShowHarianDetail(row.dateKey, row.dateLabel, 'ALL'); }}
+                            className="p-4 text-[11px] font-black text-center bg-slate-50/60 border-x border-slate-100 cursor-pointer hover:bg-indigo-100 hover:text-indigo-700 transition-all"
+                          >
+                            {row.total}
+                          </td>
+                          <td
+                            onClick={(e) => { e.stopPropagation(); if (row.belum > 0) handleShowHarianDetail(row.dateKey, row.dateLabel, 'BELUM EKSEKUSI'); }}
+                            className={`p-4 text-[10px] font-bold text-center transition-all ${row.belum > 0 ? 'text-indigo-600 cursor-pointer hover:bg-indigo-50' : 'text-slate-300'}`}
+                          >
+                            {row.belum}
+                          </td>
+                          <td
+                            onClick={(e) => { e.stopPropagation(); if (row.sudah > 0) handleShowHarianDetail(row.dateKey, row.dateLabel, 'SUDAH EKSEKUSI'); }}
+                            className={`p-4 text-[10px] font-bold text-center transition-all ${row.sudah > 0 ? 'text-emerald-600 cursor-pointer hover:bg-emerald-50' : 'text-slate-300'}`}
+                          >
+                            {row.sudah}
+                          </td>
+                          <td
+                            onClick={(e) => { e.stopPropagation(); if (row.padam > 0) handleShowHarianDetail(row.dateKey, row.dateLabel, 'BUTUH PADAM'); }}
+                            className={`p-4 text-[10px] font-bold text-center transition-all ${row.padam > 0 ? 'text-amber-600 cursor-pointer hover:bg-amber-50' : 'text-slate-300'}`}
+                          >
+                            {row.padam}
+                          </td>
+                          <td
+                            onClick={(e) => { e.stopPropagation(); if (row.tidakIzin > 0) handleShowHarianDetail(row.dateKey, row.dateLabel, 'TIDAK DAPAT IZIN'); }}
+                            className={`p-4 text-[10px] font-bold text-center transition-all ${row.tidakIzin > 0 ? 'text-orange-600 cursor-pointer hover:bg-orange-50' : 'text-slate-300'}`}
+                          >
+                            {row.tidakIzin}
+                          </td>
+                          <td
+                            onClick={(e) => { e.stopPropagation(); if (row.kendala > 0) handleShowHarianDetail(row.dateKey, row.dateLabel, 'KENDALA MATERIAL'); }}
+                            className={`p-4 text-[10px] font-bold text-center transition-all ${row.kendala > 0 ? 'text-red-600 cursor-pointer hover:bg-red-50' : 'text-slate-300'}`}
+                          >
+                            {row.kendala}
+                          </td>
+                        </tr>
+                      );
+                    })
+                  ) : (
+                    <tr>
+                      <td colSpan={9} className="p-20 text-center text-[10px] font-bold text-slate-400 uppercase italic">
+                        Tidak ada temuan harian untuk periode dan filter terpilih
+                      </td>
+                    </tr>
+                  )}
+                  {temuanHarianData.length > 0 && (
+                    <tr className="bg-slate-900 text-white font-black">
+                      <td colSpan={3} className="p-4 text-[10px] uppercase tracking-widest">Total Keseluruhan</td>
+                      <td className="p-4 text-[11px] text-center border-x border-white/10">{temuanHarianData.reduce((s, r) => s + r.total, 0)}</td>
+                      <td className="p-4 text-[11px] text-center">{temuanHarianData.reduce((s, r) => s + r.belum, 0)}</td>
+                      <td className="p-4 text-[11px] text-center">{temuanHarianData.reduce((s, r) => s + r.sudah, 0)}</td>
+                      <td className="p-4 text-[11px] text-center">{temuanHarianData.reduce((s, r) => s + r.padam, 0)}</td>
+                      <td className="p-4 text-[11px] text-center">{temuanHarianData.reduce((s, r) => s + r.tidakIzin, 0)}</td>
+                      <td className="p-4 text-[11px] text-center">{temuanHarianData.reduce((s, r) => s + r.kendala, 0)}</td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          {selectedHarianGroup && (
+            <div className="bg-white rounded-[2rem] border border-slate-200 shadow-lg overflow-hidden">
+              <div className="p-6 border-b border-slate-100 flex flex-wrap justify-between items-center gap-3 bg-indigo-50/40">
+                <div>
+                  <h4 className="text-xs sm:text-sm font-black text-slate-900 uppercase tracking-tight flex items-center gap-2">
+                    <span className="w-1.5 h-4 bg-indigo-600 rounded-full"></span>
+                    Daftar Temuan: {selectedHarianGroup.dateLabel}
+                  </h4>
+                  <p className="text-[9px] text-slate-500 font-bold uppercase tracking-widest mt-0.5">
+                    {selectedHarianGroup.items.length} Temuan pada tanggal terpilih
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => handleShowHarianDetail(selectedHarianGroup.dateKey, selectedHarianGroup.dateLabel, 'ALL')}
+                  className="px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-[9px] font-black uppercase tracking-widest transition-all"
+                >
+                  Buka Mode Detail Penuh
+                </button>
+              </div>
+              <div className="p-5 grid grid-cols-1 md:grid-cols-2 gap-3 max-h-[480px] overflow-y-auto">
+                {selectedHarianGroup.items.map((item, idx) => {
+                  const dt = parseRobustDate(item.tanggal);
+                  return (
+                    <div key={`${item.id}-${idx}`} className="bg-slate-50 p-4 rounded-2xl border border-slate-100 flex gap-3.5 hover:border-indigo-200 transition-all">
+                      <div className="w-14 h-14 bg-white rounded-xl overflow-hidden border border-slate-200 flex-shrink-0">
+                        <img src={getDisplayImageUrl(item.fotoTemuan)} className="w-full h-full object-cover" alt="" referrerPolicy="no-referrer" />
+                      </div>
+                      <div className="flex-1 min-w-0">
+                        <div className="flex justify-between items-start gap-2">
+                          <p className="text-[10px] font-black text-slate-900 truncate uppercase">{item.noTiang || '-'} • {item.feeder || '-'}</p>
+                          <span className={`text-[7px] px-2 py-0.5 rounded-full font-black uppercase shrink-0 ${
+                            item.status === 'SUDAH EKSEKUSI' ? 'bg-emerald-100 text-emerald-700' :
+                            item.status === 'BELUM EKSEKUSI' ? 'bg-indigo-100 text-indigo-700' :
+                            'bg-amber-100 text-amber-700'
+                          }`}>
+                            {item.status}
+                          </span>
+                        </div>
+                        <p className="text-[9px] font-bold text-red-600 mt-0.5 truncate uppercase">{item.keterangan}</p>
+                        <p className="text-[8px] text-slate-500 font-bold uppercase truncate mt-0.5">{item.lokasi || '-'}</p>
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 mt-1.5 text-[8px] font-bold text-slate-400 uppercase">
+                          <span>🕒 {dt.toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' })}</span>
+                          <span>🏢 {item.ulp}</span>
+                          <span>👤 {item.inspektor1}{item.inspektor2 && item.inspektor2 !== '-' ? ` & ${item.inspektor2}` : ''}</span>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
       {tab === 'REKAP_JENIS' && (
         <div className="space-y-6 animate-fade-in">
           <div className="bg-emerald-50 p-6 rounded-[2.5rem] border border-emerald-200 shadow-sm space-y-5">
@@ -1809,8 +2826,8 @@ const AdminPage: React.FC<AdminPageProps> = ({
           <div className="grid grid-cols-1 gap-3">
              {subTab === 'INSPEKTOR' && inspectors.map(i => (<div key={i.id} className="bg-white p-4 rounded-2xl border border-slate-100 shadow-sm flex justify-between items-center group hover:border-indigo-200 transition-all"><div><p className="text-[11px] font-black text-slate-900 uppercase">{i.name}</p><p className="text-[8px] text-slate-400 font-bold uppercase tracking-widest mt-0.5">ID: {i.id}</p></div><div className="flex gap-2"><button onClick={() => handleOpenEdit(i)} className="p-2 text-indigo-600 bg-indigo-50 rounded-lg hover:bg-indigo-100 transition-colors">✏️</button><button onClick={() => handleDelete(i)} className="p-2 text-red-600 bg-red-50 rounded-lg hover:bg-red-100 transition-colors">🗑️</button></div></div>))}
              {subTab === 'ULP' && ulpList.map(u => (<div key={u.id} className="bg-white p-4 rounded-2xl border border-slate-100 shadow-sm flex justify-between items-center group hover:border-indigo-200 transition-all"><div><p className="text-[11px] font-black text-slate-900 uppercase">{u.name}</p><p className="text-[8px] text-slate-400 font-bold uppercase tracking-widest mt-0.5">Unit Pelaksana</p></div><div className="flex gap-2"><button onClick={() => handleOpenEdit(u)} className="p-2 text-indigo-600 bg-indigo-50 rounded-lg hover:bg-indigo-100 transition-colors">✏️</button><button onClick={() => handleDelete(u)} className="p-2 text-red-600 bg-red-50 rounded-lg hover:bg-red-100 transition-colors">🗑️</button></div></div>))}
-             {subTab === 'FEEDER' && feeders.map(f => (<div key={f.id} className="bg-white p-4 rounded-2xl border border-slate-100 shadow-sm flex justify-between items-center group hover:border-indigo-200 transition-all"><div><p className="text-[11px] font-black text-slate-900 uppercase">{f.name}</p><p className="text-[8px] text-indigo-600 font-bold uppercase tracking-widest mt-0.5">{ulpList.find(u => u.id === f.ulpId)?.name || 'Unit Unknown'}</p></div><div className="flex gap-2"><button onClick={() => handleOpenEdit(f)} className="p-2 text-indigo-600 bg-indigo-50 rounded-lg hover:bg-indigo-100 transition-colors">✏️</button><button onClick={() => handleDelete(f)} className="p-2 text-red-600 bg-red-50 rounded-lg hover:bg-red-100 transition-colors">🗑️</button></div></div>))}
-             {subTab === 'YANDAL' && yandalList.map(y => (<div key={y.id} className="bg-white p-4 rounded-2xl border border-slate-100 shadow-sm flex justify-between items-center group hover:border-indigo-200 transition-all"><div><p className="text-[11px] font-black text-slate-900 uppercase">{y.name}</p><p className="text-[8px] text-emerald-600 font-bold uppercase tracking-widest mt-0.5">{ulpList.find(u => u.id === y.ulpId)?.name || 'Unit Unknown'}</p></div><div className="flex gap-2"><button onClick={() => handleOpenEdit(y)} className="p-2 text-indigo-600 bg-indigo-50 rounded-lg hover:bg-indigo-100 transition-colors">✏️</button><button onClick={() => handleDelete(y)} className="p-2 text-red-600 bg-red-50 rounded-lg hover:bg-red-100 transition-colors">🗑️</button></div></div>))}
+             {subTab === 'FEEDER' && feeders.map(f => (<div key={f.id} className="bg-white p-4 rounded-2xl border border-slate-100 shadow-sm flex justify-between items-center group hover:border-indigo-200 transition-all"><div><p className="text-[11px] font-black text-slate-900 uppercase">{f.name}</p><p className="text-[8px] text-indigo-600 font-bold uppercase tracking-widest mt-0.5">{resolveUlp(ulpList, f.ulpId)?.name || 'Unit Unknown'}</p></div><div className="flex gap-2"><button onClick={() => handleOpenEdit(f)} className="p-2 text-indigo-600 bg-indigo-50 rounded-lg hover:bg-indigo-100 transition-colors">✏️</button><button onClick={() => handleDelete(f)} className="p-2 text-red-600 bg-red-50 rounded-lg hover:bg-red-100 transition-colors">🗑️</button></div></div>))}
+             {subTab === 'YANDAL' && yandalList.map(y => (<div key={y.id} className="bg-white p-4 rounded-2xl border border-slate-100 shadow-sm flex justify-between items-center group hover:border-indigo-200 transition-all"><div><p className="text-[11px] font-black text-slate-900 uppercase">{y.name}</p><p className="text-[8px] text-emerald-600 font-bold uppercase tracking-widest mt-0.5">{resolveUlp(ulpList, y.ulpId)?.name || 'Unit Unknown'}</p></div><div className="flex gap-2"><button onClick={() => handleOpenEdit(y)} className="p-2 text-indigo-600 bg-indigo-50 rounded-lg hover:bg-indigo-100 transition-colors">✏️</button><button onClick={() => handleDelete(y)} className="p-2 text-red-600 bg-red-50 rounded-lg hover:bg-red-100 transition-colors">🗑️</button></div></div>))}
              {subTab === 'MESSAGE' && marqueeMessages.map(m => (<div key={m.id} className="bg-white p-4 rounded-2xl border border-slate-100 shadow-sm flex justify-between items-center group hover:border-indigo-200 transition-all"><div><p className="text-[11px] font-black text-slate-900 uppercase">{m.text}</p><div className="flex items-center gap-2 mt-1"><span className={`w-1.5 h-1.5 rounded-full ${m.isActive ? 'bg-emerald-500' : 'bg-slate-300'}`}></span><p className="text-[8px] text-slate-400 font-bold uppercase tracking-widest">{m.isActive ? 'Aktif' : 'Non-aktif'}</p></div></div><div className="flex gap-2"><button onClick={() => handleOpenEdit(m)} className="p-2 text-indigo-600 bg-indigo-50 rounded-lg hover:bg-indigo-100 transition-colors">✏️</button><button onClick={() => handleDelete(m)} className="p-2 text-red-600 bg-red-50 rounded-lg hover:bg-red-100 transition-colors">🗑️</button></div></div>))}
           </div>
         </div>

@@ -554,5 +554,311 @@ export const ReportService = {
     const fileNameExcel = `REKAP_JENIS_TEMUAN_${(filters.ulp || 'SEMUA')}_${Date.now()}`.toUpperCase();
     a.download = `${fileNameExcel}.xlsx`;
     a.click();
+  },
+
+  async downloadFeederExcel(
+    feederData: {
+      feeder: string;
+      ulp: string;
+      total: number;
+      belum: number;
+      sudah: number;
+      padam: number;
+      tidakIzin: number;
+      kendala: number;
+      pct: number;
+    }[],
+    filters: { start: string; end: string; ulp: string; pekerjaan: string }
+  ) {
+    const workbook = new ExcelJS.Workbook();
+    const worksheet = workbook.addWorksheet('Rekap Per Feeder');
+
+    worksheet.pageSetup = {
+      paperSize: 9,
+      orientation: 'landscape',
+      fitToPage: true,
+      fitToWidth: 1,
+      fitToHeight: 0
+    };
+
+    worksheet.pageSetup.margins = {
+      left: 0.4,
+      right: 0.4,
+      top: 0.5,
+      bottom: 0.5,
+      header: 0.3,
+      footer: 0.3
+    };
+
+    worksheet.mergeCells('A1:J1');
+    worksheet.getCell('A1').value = 'LAPORAN REKAPITULASI TEMUAN PER FEEDER';
+    worksheet.getCell('A1').font = { bold: true, size: 14 };
+    worksheet.getCell('A1').alignment = { horizontal: 'center' };
+
+    worksheet.mergeCells('A2:J2');
+    worksheet.getCell('A2').value = 'I-MONEX : Inspeksi - Monitoring & Execution';
+    worksheet.getCell('A2').font = { bold: true, size: 12 };
+    worksheet.getCell('A2').alignment = { horizontal: 'center' };
+
+    worksheet.mergeCells('A3:J3');
+    worksheet.getCell('A3').value = `PLN ELECTRICITY SERVICES ${getInisiasiHeaderUL()}`;
+    worksheet.getCell('A3').font = { bold: true, size: 12 };
+    worksheet.getCell('A3').alignment = { horizontal: 'center' };
+
+    worksheet.addRow([]);
+
+    const filterRow1 = worksheet.addRow(['', 'PERIODE', `: ${filters.start || 'SEMUA'} S/D ${filters.end || 'SEMUA'}`]);
+    filterRow1.getCell(2).font = { bold: true };
+    filterRow1.getCell(3).font = { bold: true };
+
+    const filterRow2 = worksheet.addRow(['', 'ULP / PEKERJAAN', `: ${(filters.ulp || 'SEMUA ULP').toUpperCase()} / ${(filters.pekerjaan || 'SEMUA PEKERJAAN').toUpperCase()}`]);
+    filterRow2.getCell(2).font = { bold: true };
+    filterRow2.getCell(3).font = { bold: true };
+
+    worksheet.addRow([]);
+
+    const headerRow = worksheet.addRow([
+      'NO', 'FEEDER / PENYULANG', 'ULP', 'JUMLAH', 'BELUM', 'SUDAH', 'BUTUH PADAM', 'TIDAK IZIN', 'KENDALA', 'PROGRESS (%)'
+    ]);
+    headerRow.eachCell((cell) => {
+      cell.font = { bold: true, color: { argb: 'FFFFFF' }, name: 'Arial', size: 10 };
+      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: '0F172A' } };
+      cell.alignment = { horizontal: 'center', vertical: 'middle' };
+      cell.border = { top: { style: 'thin' }, left: { style: 'thin' }, bottom: { style: 'thin' }, right: { style: 'thin' } };
+    });
+
+    worksheet.getColumn(1).width = 8;
+    worksheet.getColumn(2).width = 30;
+    worksheet.getColumn(3).width = 22;
+    worksheet.getColumn(4).width = 13;
+    worksheet.getColumn(5).width = 13;
+    worksheet.getColumn(6).width = 13;
+    worksheet.getColumn(7).width = 15;
+    worksheet.getColumn(8).width = 14;
+    worksheet.getColumn(9).width = 14;
+    worksheet.getColumn(10).width = 15;
+
+    for (let i = 0; i < feederData.length; i++) {
+      const item = feederData[i];
+      const row = worksheet.addRow([
+        i + 1,
+        item.feeder,
+        item.ulp,
+        item.total,
+        item.belum,
+        item.sudah,
+        item.padam,
+        item.tidakIzin,
+        item.kendala,
+        `${item.pct}%`
+      ]);
+      row.height = 22;
+      row.eachCell((cell, colNum) => {
+        cell.font = { color: { argb: '000000' }, size: 10, name: 'Arial' };
+        cell.alignment = { horizontal: colNum === 2 || colNum === 3 ? 'left' : 'center', vertical: 'middle' };
+        cell.border = { top: { style: 'thin' }, left: { style: 'thin' }, bottom: { style: 'thin' }, right: { style: 'thin' } };
+      });
+    }
+
+    const sumTotal = feederData.reduce((s, r) => s + r.total, 0);
+    const sumSudah = feederData.reduce((s, r) => s + r.sudah, 0);
+    const totalPct = sumTotal > 0 ? Math.round((sumSudah / sumTotal) * 100) : 0;
+
+    const totalRow = worksheet.addRow([
+      'TOTAL KESELURUHAN',
+      '',
+      '',
+      sumTotal,
+      feederData.reduce((s, r) => s + r.belum, 0),
+      sumSudah,
+      feederData.reduce((s, r) => s + r.padam, 0),
+      feederData.reduce((s, r) => s + r.tidakIzin, 0),
+      feederData.reduce((s, r) => s + r.kendala, 0),
+      `${totalPct}%`
+    ]);
+    totalRow.height = 24;
+    worksheet.mergeCells(`A${totalRow.number}:C${totalRow.number}`);
+    totalRow.eachCell((cell) => {
+      cell.font = { bold: true, color: { argb: 'FFFFFF' }, size: 10, name: 'Arial' };
+      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: '111827' } };
+      cell.alignment = { horizontal: 'center', vertical: 'middle' };
+      cell.border = { top: { style: 'thin' }, left: { style: 'thin' }, bottom: { style: 'thin' }, right: { style: 'thin' } };
+    });
+
+    worksheet.addRow([]);
+    worksheet.addRow([]);
+    const dateStr = new Date().toLocaleDateString('id-ID', { day: 'numeric', month: 'long', year: 'numeric' });
+    const sigRow1 = worksheet.addRow(['', '', '', '', '', '', '', '', getInisiasiCityName() + ', ' + dateStr]);
+    const sigRow2 = worksheet.addRow(['', '', '', '', '', '', '', '', 'ADM INSPEKSI']);
+    worksheet.addRow([]);
+    worksheet.addRow([]);
+    const sigRow5 = worksheet.addRow(['', '', '', '', '', '', '', '', getAdmInspeksiSignature()]);
+    [sigRow1, sigRow2, sigRow5].forEach(row => {
+      row.getCell(9).font = { bold: true, name: 'Arial', size: 10 };
+      row.getCell(9).alignment = { horizontal: 'center' };
+    });
+
+    const buffer = await workbook.xlsx.writeBuffer();
+    const blob = new Blob([buffer], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+    const url = window.URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `REKAP_PER_FEEDER_${(filters.ulp || 'SEMUA')}_${Date.now()}.xlsx`.toUpperCase();
+    a.click();
+  },
+
+  async downloadHarianExcel(
+    harianData: {
+      dateLabel: string;
+      ulpSummary: string;
+      feederSummary: string;
+      inspectorSummary: string;
+      total: number;
+      belum: number;
+      sudah: number;
+      padam: number;
+      tidakIzin: number;
+      kendala: number;
+    }[],
+    filters: { start: string; end: string; ulp: string; feeder: string; pekerjaan: string; inspektor: string }
+  ) {
+    const workbook = new ExcelJS.Workbook();
+    const worksheet = workbook.addWorksheet('Temuan Harian');
+
+    worksheet.pageSetup = {
+      paperSize: 9,
+      orientation: 'landscape',
+      fitToPage: true,
+      fitToWidth: 1,
+      fitToHeight: 0
+    };
+
+    worksheet.pageSetup.margins = {
+      left: 0.4,
+      right: 0.4,
+      top: 0.5,
+      bottom: 0.5,
+      header: 0.3,
+      footer: 0.3
+    };
+
+    worksheet.mergeCells('A1:K1');
+    worksheet.getCell('A1').value = 'LAPORAN REKAPITULASI TEMUAN HARIAN';
+    worksheet.getCell('A1').font = { bold: true, size: 14 };
+    worksheet.getCell('A1').alignment = { horizontal: 'center' };
+
+    worksheet.mergeCells('A2:K2');
+    worksheet.getCell('A2').value = 'I-MONEX : Inspeksi - Monitoring & Execution';
+    worksheet.getCell('A2').font = { bold: true, size: 12 };
+    worksheet.getCell('A2').alignment = { horizontal: 'center' };
+
+    worksheet.mergeCells('A3:K3');
+    worksheet.getCell('A3').value = `PLN ELECTRICITY SERVICES ${getInisiasiHeaderUL()}`;
+    worksheet.getCell('A3').font = { bold: true, size: 12 };
+    worksheet.getCell('A3').alignment = { horizontal: 'center' };
+
+    worksheet.addRow([]);
+
+    const f1 = worksheet.addRow(['', 'PERIODE', `: ${filters.start || 'SEMUA'} S/D ${filters.end || 'SEMUA'}`]);
+    f1.getCell(2).font = { bold: true };
+    f1.getCell(3).font = { bold: true };
+
+    const f2 = worksheet.addRow(['', 'ULP / FEEDER', `: ${(filters.ulp || 'SEMUA ULP').toUpperCase()} / ${(filters.feeder || 'SEMUA FEEDER').toUpperCase()}`]);
+    f2.getCell(2).font = { bold: true };
+    f2.getCell(3).font = { bold: true };
+
+    const f3 = worksheet.addRow(['', 'PEKERJAAN / INSPEKTOR', `: ${(filters.pekerjaan || 'SEMUA').toUpperCase()} / ${(filters.inspektor || 'SEMUA').toUpperCase()}`]);
+    f3.getCell(2).font = { bold: true };
+    f3.getCell(3).font = { bold: true };
+
+    worksheet.addRow([]);
+
+    const headerRow = worksheet.addRow([
+      'NO', 'TANGGAL', 'ULP', 'FEEDER', 'INSPEKTOR', 'TOTAL TEMUAN', 'BELUM', 'SUDAH', 'PADAM', 'TDK IZIN', 'KENDALA'
+    ]);
+    headerRow.eachCell((cell) => {
+      cell.font = { bold: true, color: { argb: 'FFFFFF' }, name: 'Arial', size: 10 };
+      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: '1D4ED8' } };
+      cell.alignment = { horizontal: 'center', vertical: 'middle' };
+      cell.border = { top: { style: 'thin' }, left: { style: 'thin' }, bottom: { style: 'thin' }, right: { style: 'thin' } };
+    });
+
+    worksheet.getColumn(1).width = 7;
+    worksheet.getColumn(2).width = 22;
+    worksheet.getColumn(3).width = 22;
+    worksheet.getColumn(4).width = 28;
+    worksheet.getColumn(5).width = 28;
+    worksheet.getColumn(6).width = 14;
+    worksheet.getColumn(7).width = 12;
+    worksheet.getColumn(8).width = 12;
+    worksheet.getColumn(9).width = 12;
+    worksheet.getColumn(10).width = 12;
+    worksheet.getColumn(11).width = 12;
+
+    for (let i = 0; i < harianData.length; i++) {
+      const item = harianData[i];
+      const row = worksheet.addRow([
+        i + 1,
+        item.dateLabel,
+        item.ulpSummary,
+        item.feederSummary,
+        item.inspectorSummary,
+        item.total,
+        item.belum,
+        item.sudah,
+        item.padam,
+        item.tidakIzin,
+        item.kendala
+      ]);
+      row.height = 24;
+      row.eachCell((cell, colNum) => {
+        cell.font = { color: { argb: '000000' }, size: 10, name: 'Arial' };
+        cell.alignment = { horizontal: colNum >= 2 && colNum <= 5 ? 'left' : 'center', vertical: 'middle', wrapText: true };
+        cell.border = { top: { style: 'thin' }, left: { style: 'thin' }, bottom: { style: 'thin' }, right: { style: 'thin' } };
+      });
+    }
+
+    const totalRow = worksheet.addRow([
+      'TOTAL KESELURUHAN',
+      '',
+      '',
+      '',
+      '',
+      harianData.reduce((s, r) => s + r.total, 0),
+      harianData.reduce((s, r) => s + r.belum, 0),
+      harianData.reduce((s, r) => s + r.sudah, 0),
+      harianData.reduce((s, r) => s + r.padam, 0),
+      harianData.reduce((s, r) => s + r.tidakIzin, 0),
+      harianData.reduce((s, r) => s + r.kendala, 0)
+    ]);
+    totalRow.height = 24;
+    worksheet.mergeCells(`A${totalRow.number}:E${totalRow.number}`);
+    totalRow.eachCell((cell) => {
+      cell.font = { bold: true, color: { argb: 'FFFFFF' }, size: 10, name: 'Arial' };
+      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: '111827' } };
+      cell.alignment = { horizontal: 'center', vertical: 'middle' };
+      cell.border = { top: { style: 'thin' }, left: { style: 'thin' }, bottom: { style: 'thin' }, right: { style: 'thin' } };
+    });
+
+    worksheet.addRow([]);
+    worksheet.addRow([]);
+    const dateStr = new Date().toLocaleDateString('id-ID', { day: 'numeric', month: 'long', year: 'numeric' });
+    const sigRow1 = worksheet.addRow(['', '', '', '', '', '', '', '', '', getInisiasiCityName() + ', ' + dateStr]);
+    const sigRow2 = worksheet.addRow(['', '', '', '', '', '', '', '', '', 'ADM INSPEKSI']);
+    worksheet.addRow([]);
+    worksheet.addRow([]);
+    const sigRow5 = worksheet.addRow(['', '', '', '', '', '', '', '', '', getAdmInspeksiSignature()]);
+    [sigRow1, sigRow2, sigRow5].forEach(row => {
+      row.getCell(10).font = { bold: true, name: 'Arial', size: 10 };
+      row.getCell(10).alignment = { horizontal: 'center' };
+    });
+
+    const buffer = await workbook.xlsx.writeBuffer();
+    const blob = new Blob([buffer], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+    const url = window.URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `TEMUAN_HARIAN_${(filters.ulp || 'SEMUA')}_${Date.now()}.xlsx`.toUpperCase();
+    a.click();
   }
 };

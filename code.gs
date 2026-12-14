@@ -8,6 +8,13 @@
 
 // Fallback Folder Google Drive untuk Penyimpanan Foto (sesuai FOLDER_ID script lama)
 const DEFAULT_FOLDER_ID = "130Qb4x-zr4F5vpNkpsEN4c-ma7sYCP9T";
+const FOLDER_ID = DEFAULT_FOLDER_ID; // Alias backward-compatibility agar referensi FOLDER_ID tidak ReferenceError
+const DEFAULT_FOLDER_BY_UL = {
+  'BKT': '1wq_Wr8UnxVYRYesuDUyqSNrsca2ZILOB',
+  'PDG': '130Qb4x-zr4F5vpNkpsEN4c-ma7sYCP9T',
+  'PYK': '1x0zEnSdMoFP_NP6DSCgRkxA5v2hcS5WQ',
+  'SLK': DEFAULT_FOLDER_ID
+};
 
 // Konfigurasi Kapasitas & Batas Rotasi Google Sheets
 const DEFAULT_MAX_CELLS = 10000000; // Batas resmi Google Sheets: 10 Juta Sel
@@ -155,19 +162,20 @@ function doPost(e) {
   
   const action = contents.action;
   const data = contents.data;
+  const requestedFolderId = (contents.folderId || contents.folderIdFoto || (data && (data.folderId || data.folderIdFoto)) || '').toString().trim();
   
   // --------------------------------------------------------------------------
   // 1. TAMBAH TEMUAN (KE ACTIVE DATABASE DENGAN PENGECEKAN AMBANG BATAS ROTASI)
   // --------------------------------------------------------------------------
   if (action === 'addTemuan') {
-    return handleAddTemuan(controllerSs, data, ulInfo);
+    return handleAddTemuan(controllerSs, data, ulInfo, requestedFolderId);
   }
   
   // --------------------------------------------------------------------------
   // 2. UPDATE EKSEKUSI (ROUTING KE DATABASE ASAL BERDASARKAN ID & METADATA)
   // --------------------------------------------------------------------------
   if (action === 'updateEksekusi') {
-    return handleUpdateEksekusi(controllerSs, data, ulInfo);
+    return handleUpdateEksekusi(controllerSs, data, ulInfo, requestedFolderId);
   }
   
   // --------------------------------------------------------------------------
@@ -209,7 +217,7 @@ function doPost(e) {
  * ============================================================================
  */
 
-function handleAddTemuan(controllerSs, data, ulInfo) {
+function handleAddTemuan(controllerSs, data, ulInfo, requestedFolderId) {
   if (!data || !data.id) {
     return errorResponse("Data temuan tidak valid (id wajib ada)");
   }
@@ -236,7 +244,7 @@ function handleAddTemuan(controllerSs, data, ulInfo) {
   
   // Simpan foto temuan ke Drive jika berupa base64
   if (data.fotoTemuan && data.fotoTemuan.indexOf('data:image') === 0) {
-    const folderId = getDriveFolderId(controllerSs);
+    const folderId = getDriveFolderId(controllerSs, ulInfo, requestedFolderId);
     data.fotoTemuan = saveToDrive(data.fotoTemuan, "TEMUAN_" + data.id + "_" + (data.noTiang || "UNTITLED"), folderId);
   }
   
@@ -257,7 +265,7 @@ function handleAddTemuan(controllerSs, data, ulInfo) {
   return successResponse("Temuan berhasil ditambahkan ke database " + activeEntry.databaseName);
 }
 
-function handleUpdateEksekusi(controllerSs, data, ulInfo) {
+function handleUpdateEksekusi(controllerSs, data, ulInfo, requestedFolderId) {
   if (!data || !data.id) {
     return errorResponse("Data eksekusi tidak valid (id wajib ada)");
   }
@@ -269,7 +277,7 @@ function handleUpdateEksekusi(controllerSs, data, ulInfo) {
   }
   
   const sheet = source.sheet;
-  const folderId = getDriveFolderId(controllerSs);
+  const folderId = getDriveFolderId(controllerSs, ulInfo, requestedFolderId);
   
   if (data.fotoTemuan && data.fotoTemuan.indexOf('data:image') === 0) {
     data.fotoTemuan = saveToDrive(data.fotoTemuan, "TEMUAN_" + data.id + "_" + (data.noTiang || "UNTITLED"), folderId);
@@ -1107,20 +1115,38 @@ function getUlIdentity(controllerSs) {
   return { id: 'UL1', kodeUL: 'BKT', namaUL: 'UL BUKITTINGGI' };
 }
 
-function getDriveFolderId(controllerSs) {
-  // Coba cari dari sheet inisiasi
-  const inisiasiSheet = controllerSs.getSheetByName('inisiasi');
-  if (inisiasiSheet) {
-    const rows = inisiasiSheet.getDataRange().getValues();
-    const myId = controllerSs.getId();
-    for (let i = 1; i < rows.length; i++) {
-      if ((rows[i][3] || '').toString().trim() === myId) {
-        const folder = (rows[i][5] || '').toString().trim();
-        if (folder) return folder;
+function getDriveFolderId(controllerSs, ulInfo, requestedFolderId) {
+  // 1. Prioritaskan folderId yang dikirim eksplisit dari frontend (hasil Inisiasi UL)
+  const explicitFolder = (requestedFolderId || '').toString().trim();
+  if (explicitFolder) return explicitFolder;
+
+  // 2. Coba cari dari sheet inisiasi jika ada di spreadsheet ini
+  try {
+    const inisiasiSheet = controllerSs.getSheetByName('inisiasi');
+    if (inisiasiSheet) {
+      const rows = inisiasiSheet.getDataRange().getValues();
+      const myId = controllerSs.getId();
+      const kodeUl = (ulInfo && ulInfo.kodeUL ? ulInfo.kodeUL : '').toString().trim().toUpperCase();
+      for (let i = 1; i < rows.length; i++) {
+        const rowSpreadId = (rows[i][3] || '').toString().trim();
+        const rowKodeUl = (rows[i][1] || '').toString().trim().toUpperCase();
+        if (rowSpreadId === myId || (kodeUl && rowKodeUl === kodeUl)) {
+          const folder = (rows[i][5] || '').toString().trim();
+          if (folder) return folder;
+        }
       }
     }
+  } catch (e) {
+    console.warn("getDriveFolderId inisiasi lookup warning: " + e.toString());
   }
-  return DEFAULT_FOLDER_ID;
+
+  // 3. Fallback berdasarkan kode UL (BKT, PDG, PYK, SLK)
+  const kode = (ulInfo && ulInfo.kodeUL ? ulInfo.kodeUL : '').toString().trim().toUpperCase();
+  if (kode && DEFAULT_FOLDER_BY_UL[kode]) {
+    return DEFAULT_FOLDER_BY_UL[kode];
+  }
+
+  return (typeof FOLDER_ID !== 'undefined' && FOLDER_ID) ? FOLDER_ID : DEFAULT_FOLDER_ID;
 }
 
 /**
@@ -1131,10 +1157,18 @@ function getDriveFolderId(controllerSs) {
 
 function saveToDrive(base64, fileName, customFolderId) {
   try {
-    const folderId = customFolderId || DEFAULT_FOLDER_ID;
+    const fallbackId = (typeof FOLDER_ID !== 'undefined' && FOLDER_ID) ? FOLDER_ID : DEFAULT_FOLDER_ID;
+    const folderId = (customFolderId || fallbackId || '').toString().trim();
+    if (!folderId) {
+      throw new Error("Folder ID Google Drive belum dikonfigurasi");
+    }
+
     const folder = DriveApp.getFolderById(folderId);
-    const contentType = base64.substring(5, base64.indexOf(';'));
-    const bytes = Utilities.base64Decode(base64.split(',')[1]);
+    const semiIdx = base64.indexOf(';');
+    const commaIdx = base64.indexOf(',');
+    const contentType = (semiIdx > 5) ? base64.substring(5, semiIdx) : 'image/jpeg';
+    const base64Payload = (commaIdx !== -1) ? base64.substring(commaIdx + 1) : base64;
+    const bytes = Utilities.base64Decode(base64Payload);
     const blob = Utilities.newBlob(bytes, contentType, fileName);
     const file = folder.createFile(blob);
     
