@@ -331,7 +331,7 @@ const App: React.FC = () => {
     setEditingData(null);
   };
 
-  const handleAddTemuan = async (newTemuan: TemuanData) => {
+  const handleAddTemuan = async (newTemuan: TemuanData): Promise<boolean> => {
     setIsLoading(true);
     const isEdit = !!editingData;
     const result = isEdit 
@@ -343,10 +343,13 @@ const App: React.FC = () => {
       await refreshData();
       setEditingData(null);
       setSession({ ...session!, role: AppRole.VIEWER, ulp: newTemuan.ulp });
+      setIsLoading(false);
+      return true;
     } else {
       alert('GAGAL: ' + (result.message || 'Terjadi kesalahan sistem.'));
+      setIsLoading(false);
+      return false;
     }
-    setIsLoading(false);
   };
 
   const handleUpdateTemuan = async (updated: TemuanData) => {

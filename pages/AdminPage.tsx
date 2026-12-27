@@ -792,6 +792,7 @@ const AdminPage: React.FC<AdminPageProps> = ({
       ulps: Set<string>;
       feeders: Set<string>;
       inspectors: Set<string>;
+      titikPairsMap: Map<string, { feeder: string; titikAwal: string; titikAkhir: string }>;
       total: number;
       belum: number;
       sudah: number;
@@ -812,6 +813,7 @@ const AdminPage: React.FC<AdminPageProps> = ({
           ulps: new Set<string>(),
           feeders: new Set<string>(),
           inspectors: new Set<string>(),
+          titikPairsMap: new Map<string, { feeder: string; titikAwal: string; titikAkhir: string }>(),
           total: 0,
           belum: 0,
           sudah: 0,
@@ -829,6 +831,18 @@ const AdminPage: React.FC<AdminPageProps> = ({
       if (item.inspektor1) group.inspectors.add(item.inspektor1);
       if (item.inspektor2 && item.inspektor2 !== '-') group.inspectors.add(item.inspektor2);
 
+      const pairFeeder = String(item.feeder || '-').trim() || '-';
+      const pairAwal = String(item.titikAwal || '').trim().toUpperCase() || '-';
+      const pairAkhir = String(item.titikAkhir || '').trim().toUpperCase() || '-';
+      const pairKey = `${normalizeText(pairFeeder)}||${normalizeText(pairAwal)}||${normalizeText(pairAkhir)}`;
+      if (!group.titikPairsMap.has(pairKey)) {
+        group.titikPairsMap.set(pairKey, {
+          feeder: pairFeeder,
+          titikAwal: pairAwal,
+          titikAkhir: pairAkhir
+        });
+      }
+
       if (item.status === 'BELUM EKSEKUSI') group.belum++;
       else if (item.status === 'SUDAH EKSEKUSI') group.sudah++;
       else if (item.status === 'BUTUH PADAM') group.padam++;
@@ -841,6 +855,13 @@ const AdminPage: React.FC<AdminPageProps> = ({
         const ulpArr = Array.from(g.ulps).sort();
         const feederArr = Array.from(g.feeders).sort();
         const inspArr = Array.from(g.inspectors).sort();
+        const titikPairs = Array.from(g.titikPairsMap.values()).sort((a, b) => {
+          const feederCmp = a.feeder.localeCompare(b.feeder);
+          if (feederCmp !== 0) return feederCmp;
+          const awalCmp = a.titikAwal.localeCompare(b.titikAwal);
+          if (awalCmp !== 0) return awalCmp;
+          return a.titikAkhir.localeCompare(b.titikAkhir);
+        });
         const sortedItems = [...g.items].sort(
           (a, b) => parseRobustDate(b.tanggal).getTime() - parseRobustDate(a.tanggal).getTime()
         );
@@ -850,6 +871,7 @@ const AdminPage: React.FC<AdminPageProps> = ({
           ulps: ulpArr,
           feeders: feederArr,
           inspectors: inspArr,
+          titikPairs,
           ulpSummary: ulpArr.join(', ') || '-',
           feederSummary: feederArr.join(', ') || '-',
           inspectorSummary: inspArr.join(', ') || '-',
@@ -2265,11 +2287,13 @@ const AdminPage: React.FC<AdminPageProps> = ({
             </div>
 
             <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse min-w-[960px]">
+              <table className="w-full text-left border-collapse min-w-[1260px]">
                 <thead>
                   <tr className="bg-indigo-700 text-white">
                     <th className="p-4 text-[9px] font-black uppercase tracking-wider border-r border-white/10">Tanggal</th>
                     <th className="p-4 text-[9px] font-black uppercase tracking-wider border-r border-white/10">ULP &amp; Feeder</th>
+                    <th className="p-4 text-[9px] font-black uppercase tracking-wider border-r border-white/10 min-w-[160px]">Titik Awal</th>
+                    <th className="p-4 text-[9px] font-black uppercase tracking-wider border-r border-white/10 min-w-[160px]">Titik Akhir</th>
                     <th className="p-4 text-[9px] font-black uppercase tracking-wider border-r border-white/10">Inspektor Aktif</th>
                     <th className="p-4 text-[9px] font-black uppercase tracking-wider text-center border-r border-white/10">Total</th>
                     <th className="p-4 text-[9px] font-black uppercase tracking-wider text-center border-r border-white/10">Belum</th>
@@ -2289,11 +2313,11 @@ const AdminPage: React.FC<AdminPageProps> = ({
                           onClick={() => setSelectedHarianDateKey(row.dateKey)}
                           className={`transition-colors cursor-pointer ${isSelected ? 'bg-indigo-50/70' : 'hover:bg-slate-50'}`}
                         >
-                          <td className="p-4">
+                          <td className="p-4 align-top">
                             <p className="text-[11px] font-black text-slate-900 uppercase tracking-tight">{row.dateLabel}</p>
                             <p className="text-[9px] font-bold text-slate-400 mt-0.5">{row.dateKey}</p>
                           </td>
-                          <td className="p-4">
+                          <td className="p-4 align-top">
                             <div className="flex flex-wrap gap-1 mb-1">
                               {row.ulps.map(u => (
                                 <span key={u} className="px-2 py-0.5 bg-slate-100 text-slate-700 rounded text-[8px] font-black uppercase">{u}</span>
@@ -2303,7 +2327,33 @@ const AdminPage: React.FC<AdminPageProps> = ({
                               {row.feeders.length} Feeder: {row.feederSummary}
                             </p>
                           </td>
-                          <td className="p-4">
+                          <td className="px-4 py-3 align-top border-r border-slate-100">
+                            <div className="flex flex-col">
+                              {row.titikPairs.map((pair, pIdx) => (
+                                <div
+                                  key={pIdx}
+                                  className="h-10 flex flex-col justify-center border-b border-slate-100 last:border-b-0"
+                                >
+                                  <span className="text-[8px] font-bold text-slate-400 uppercase leading-tight truncate">{pair.feeder}</span>
+                                  <span className="text-[10px] font-black text-slate-800 uppercase leading-tight truncate">{pair.titikAwal}</span>
+                                </div>
+                              ))}
+                            </div>
+                          </td>
+                          <td className="px-4 py-3 align-top border-r border-slate-100">
+                            <div className="flex flex-col">
+                              {row.titikPairs.map((pair, pIdx) => (
+                                <div
+                                  key={pIdx}
+                                  className="h-10 flex flex-col justify-center border-b border-slate-100 last:border-b-0"
+                                >
+                                  <span className="text-[8px] font-bold leading-tight invisible select-none" aria-hidden="true">-</span>
+                                  <span className="text-[10px] font-black text-slate-800 uppercase leading-tight truncate">{pair.titikAkhir}</span>
+                                </div>
+                              ))}
+                            </div>
+                          </td>
+                          <td className="p-4 align-top">
                             <p className="text-[10px] font-bold text-slate-700 uppercase line-clamp-2">{row.inspectorSummary}</p>
                           </td>
                           <td
@@ -2347,14 +2397,14 @@ const AdminPage: React.FC<AdminPageProps> = ({
                     })
                   ) : (
                     <tr>
-                      <td colSpan={9} className="p-20 text-center text-[10px] font-bold text-slate-400 uppercase italic">
+                      <td colSpan={11} className="p-20 text-center text-[10px] font-bold text-slate-400 uppercase italic">
                         Tidak ada temuan harian untuk periode dan filter terpilih
                       </td>
                     </tr>
                   )}
                   {temuanHarianData.length > 0 && (
                     <tr className="bg-slate-900 text-white font-black">
-                      <td colSpan={3} className="p-4 text-[10px] uppercase tracking-widest">Total Keseluruhan</td>
+                      <td colSpan={5} className="p-4 text-[10px] uppercase tracking-widest">Total Keseluruhan</td>
                       <td className="p-4 text-[11px] text-center border-x border-white/10">{temuanHarianData.reduce((s, r) => s + r.total, 0)}</td>
                       <td className="p-4 text-[11px] text-center">{temuanHarianData.reduce((s, r) => s + r.belum, 0)}</td>
                       <td className="p-4 text-[11px] text-center">{temuanHarianData.reduce((s, r) => s + r.sudah, 0)}</td>

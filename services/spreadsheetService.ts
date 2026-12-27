@@ -20,6 +20,7 @@ import {
   HistoricalFilterParams
 } from '../types';
 import { SPREADSHEET_WEB_APP_URL, INISIASI_CSV_URL, INISIASI_GVIZ_URL, INITIAL_INISIASI_UNITS } from '../constants';
+import { normalizeAllData } from '../utils/masterDataUtils';
 
 export const getSpreadsheetUrl = (): string => {
   if (typeof window !== 'undefined') {
@@ -566,6 +567,13 @@ export const SpreadsheetService = {
     }
 
     const folderId = getActiveFolderId();
+    const payload: Record<string, any> = { ...data };
+    if (Object.prototype.hasOwnProperty.call(data, 'titikAwal')) {
+      payload['Titik Awal'] = data.titikAwal ?? '';
+    }
+    if (Object.prototype.hasOwnProperty.call(data, 'titikAkhir')) {
+      payload['Titik Akhir'] = data.titikAkhir ?? '';
+    }
 
     try {
       const response = await fetch(url, {
@@ -574,7 +582,7 @@ export const SpreadsheetService = {
         headers: {
           'Content-Type': 'text/plain;charset=utf-8',
         },
-        body: JSON.stringify({ action: 'addTemuan', folderId, data }),
+        body: JSON.stringify({ action: 'addTemuan', folderId, data: payload }),
       });
       
       const text = await response.text();
@@ -609,6 +617,13 @@ export const SpreadsheetService = {
     if (!url) return { success: false, message: 'URL Spreadsheet belum diatur' };
 
     const folderId = getActiveFolderId();
+    const payload: Record<string, any> = { ...data };
+    if (Object.prototype.hasOwnProperty.call(data, 'titikAwal')) {
+      payload['Titik Awal'] = data.titikAwal ?? '';
+    }
+    if (Object.prototype.hasOwnProperty.call(data, 'titikAkhir')) {
+      payload['Titik Akhir'] = data.titikAkhir ?? '';
+    }
 
     try {
       const response = await fetch(url, {
@@ -617,7 +632,7 @@ export const SpreadsheetService = {
         headers: {
           'Content-Type': 'text/plain;charset=utf-8',
         },
-        body: JSON.stringify({ action: 'updateEksekusi', folderId, data }),
+        body: JSON.stringify({ action: 'updateEksekusi', folderId, data: payload }),
       });
       
       const text = await response.text();
@@ -731,7 +746,7 @@ export const SpreadsheetService = {
         if (response.ok) {
           const res = await response.json();
           if (res && Array.isArray(res.data)) {
-            return res.data;
+            return normalizeAllData(res.data);
           }
         }
       } catch (e) {
@@ -744,7 +759,7 @@ export const SpreadsheetService = {
     if (savedArsipStr) {
       try {
         const records = JSON.parse(savedArsipStr);
-        if (Array.isArray(records)) return records;
+        if (Array.isArray(records)) return normalizeAllData(records);
       } catch {}
     }
     return [];

@@ -73,6 +73,8 @@ export interface TemuanData {
   noTiang: string;
   noWO: string;
   feeder: string;
+  titikAwal?: string;
+  titikAkhir?: string;
   alamat: string; // Lokasi deskriptif / patokan
   lokasi: string; // Field fallback atau koordinat string
   geotag?: string; // Koordinat GPS (Latitude, Longitude)

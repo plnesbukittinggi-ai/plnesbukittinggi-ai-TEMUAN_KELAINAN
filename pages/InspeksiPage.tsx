@@ -4,11 +4,89 @@ import { compressImage, getDisplayImageUrl } from '../utils/image-utils';
 import {
   filterKeteranganByPekerjaan,
   getValidTujuanList,
+  normalizeKey,
   normalizeString,
   normalizeText
 } from '../utils/masterDataUtils';
+import { getInisiasiUnit } from '../services/spreadsheetService';
 import { RefreshCw } from 'lucide-react';
 import ImageEditor from '../src/components/ImageEditor';
+
+interface DailyTitikData {
+  date: string;
+  feeder: string;
+  titikAwal: string;
+  titikAkhir: string;
+}
+
+const getLocalDateKey = (date: Date = new Date()): string => {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+};
+
+const buildDailyTitikStorageKey = (session: LoginSession): string => {
+  let unitRaw = 'default';
+  try {
+    const unit = getInisiasiUnit();
+    unitRaw =
+      unit?.id ||
+      unit?.kodeUL ||
+      unit?.namaUL ||
+      localStorage.getItem('imonex_selected_kode_ul') ||
+      localStorage.getItem('imonex_selected_ul') ||
+      'default';
+  } catch {
+    unitRaw = 'default';
+  }
+  const unitKey = normalizeKey(unitRaw) || 'default';
+  const ulpKey = normalizeKey(session.ulp || 'default') || 'default';
+  const insp1Key = normalizeKey(session.inspektor1 || 'none') || 'none';
+  const insp2Key = normalizeKey(session.inspektor2 || 'none') || 'none';
+  return `imonex_titik_harian_${unitKey}_${ulpKey}_${insp1Key}_${insp2Key}`;
+};
+
+const readDailyTitik = (key: string): DailyTitikData | null => {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return null;
+    const todayKey = getLocalDateKey();
+    if (parsed.date !== todayKey) {
+      localStorage.removeItem(key);
+      return null;
+    }
+    return {
+      date: String(parsed.date),
+      feeder: normalizeString(parsed.feeder),
+      titikAwal: normalizeString(parsed.titikAwal).toUpperCase(),
+      titikAkhir: normalizeString(parsed.titikAkhir).toUpperCase()
+    };
+  } catch {
+    return null;
+  }
+};
+
+const writeDailyTitik = (key: string, data: DailyTitikData): void => {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.setItem(key, JSON.stringify(data));
+  } catch {
+    // Abaikan error penyimpanan localStorage
+  }
+};
+
+const removeDailyTitik = (key: string): void => {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.removeItem(key);
+  } catch {
+    // Abaikan error penghapusan localStorage
+  }
+};
 
 interface InspeksiPageProps {
   session: LoginSession;
@@ -17,7 +95,7 @@ interface InspeksiPageProps {
   pekerjaanList?: Pekerjaan[];
   tujuanList?: Tujuan[];
   onBack: () => void;
-  onSave: (data: TemuanData) => void;
+  onSave: (data: TemuanData) => void | boolean | Promise<void | boolean>;
   historyData?: TemuanData[];
   initialData?: TemuanData; // Support for Edit mode
   onRefreshMasterData?: () => void;
@@ -72,8 +150,37 @@ const InspeksiPage: React.FC<InspeksiPageProps> = ({
     return getValidTujuanList(tujuanList, initialData?.Team_Tujuan);
   }, [tujuanList, initialData?.Team_Tujuan]);
 
+  const isEditMode = !!initialData;
+  const dailyStorageKey = useMemo(
+    () => buildDailyTitikStorageKey(session),
+    [session.ulp, session.inspektor1, session.inspektor2]
+  );
+
+  const formOpenDateRef = useRef<string>(getLocalDateKey());
+  const userChangedFeederRef = useRef<boolean>(false);
+  const titikBackupRef = useRef<{ titikAwal: string; titikAkhir: string }>({ titikAwal: '', titikAkhir: '' });
+
+  const initialSavedDaily = useMemo<DailyTitikData | null>(() => {
+    if (isEditMode) return null;
+    return readDailyTitik(dailyStorageKey);
+    // Hanya dibaca saat komponen dibuka atau kunci berubah
+  }, [isEditMode, dailyStorageKey]);
+
+  const [savedDaily, setSavedDaily] = useState<DailyTitikData | null>(initialSavedDaily);
+  const [isTitikLocked, setIsTitikLocked] = useState<boolean>(
+    () => !isEditMode && Boolean(initialSavedDaily?.titikAwal && initialSavedDaily?.titikAkhir)
+  );
+  const [isEditingTitik, setIsEditingTitik] = useState<boolean>(false);
+
   // Ensure prioritas is a number from the start
   const initialPrioritas = initialData?.prioritas !== undefined ? Number(initialData.prioritas) : 1;
+
+  const matchedInitialSavedFeeder = (() => {
+    if (isEditMode || !initialSavedDaily?.feeder) return '';
+    const targetNorm = normalizeText(initialSavedDaily.feeder);
+    const match = availableFeeders.find(f => normalizeText(f.name) === targetNorm);
+    return match ? match.name : '';
+  })();
 
   const [formData, setFormData] = useState<Partial<TemuanData>>({
     id: initialData?.id || `ID-${Date.now().toString().slice(-8)}`,
@@ -84,7 +191,13 @@ const InspeksiPage: React.FC<InspeksiPageProps> = ({
     ulp: initialData?.ulp || session.ulp || '-',
     noTiang: initialData?.noTiang || '',
     noWO: initialData?.noWO || '',
-    feeder: initialData?.feeder || '',
+    feeder: isEditMode ? (initialData?.feeder || '') : matchedInitialSavedFeeder,
+    titikAwal: isEditMode
+      ? normalizeString(initialData?.titikAwal).toUpperCase()
+      : (initialSavedDaily?.titikAwal || ''),
+    titikAkhir: isEditMode
+      ? normalizeString(initialData?.titikAkhir).toUpperCase()
+      : (initialSavedDaily?.titikAkhir || ''),
     alamat: initialData?.alamat || initialData?.lokasi || '',
     lokasi: initialData?.lokasi || '',
     geotag: initialData?.geotag || '',
@@ -95,6 +208,122 @@ const InspeksiPage: React.FC<InspeksiPageProps> = ({
     catatan: initialData?.catatan || '',
     Team_Tujuan: initialData?.Team_Tujuan || ''
   });
+
+  // Jika daftar feeder baru selesai dimuat setelah mount, isi otomatis Penyulang tersimpan bila pengguna belum mengubahnya
+  useEffect(() => {
+    if (isEditMode) return;
+    if (userChangedFeederRef.current) return;
+    if (!savedDaily || !savedDaily.feeder) return;
+    if (savedDaily.date !== getLocalDateKey()) return;
+    if (formData.feeder) return;
+    const targetNorm = normalizeText(savedDaily.feeder);
+    const matched = availableFeeders.find(f => normalizeText(f.name) === targetNorm);
+    if (matched) {
+      setFormData(prev => (prev.feeder ? prev : { ...prev, feeder: matched.name }));
+    }
+  }, [availableFeeders, isEditMode, savedDaily, formData.feeder]);
+
+  const handleFeederChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
+    const newFeeder = e.target.value;
+    const prevFeeder = formData.feeder || '';
+    const feederChanged = normalizeText(newFeeder) !== normalizeText(prevFeeder);
+
+    if (isEditMode) {
+      const matchesOriginal = normalizeText(newFeeder) === normalizeText(initialData?.feeder || '');
+      if (matchesOriginal) {
+        setFormData(prev => ({
+          ...prev,
+          feeder: newFeeder,
+          titikAwal: normalizeString(initialData?.titikAwal).toUpperCase(),
+          titikAkhir: normalizeString(initialData?.titikAkhir).toUpperCase()
+        }));
+      } else if (feederChanged) {
+        setFormData(prev => ({
+          ...prev,
+          feeder: newFeeder,
+          titikAwal: '',
+          titikAkhir: ''
+        }));
+      } else {
+        setFormData(prev => ({ ...prev, feeder: newFeeder }));
+      }
+      return;
+    }
+
+    userChangedFeederRef.current = true;
+    const todayKey = getLocalDateKey();
+    const hasValidSavedForFeeder =
+      savedDaily &&
+      savedDaily.date === todayKey &&
+      Boolean(savedDaily.feeder) &&
+      normalizeText(newFeeder) === normalizeText(savedDaily.feeder);
+
+    if (hasValidSavedForFeeder && savedDaily) {
+      setFormData(prev => ({
+        ...prev,
+        feeder: newFeeder,
+        titikAwal: savedDaily.titikAwal,
+        titikAkhir: savedDaily.titikAkhir
+      }));
+      setIsTitikLocked(Boolean(savedDaily.titikAwal && savedDaily.titikAkhir));
+      setIsEditingTitik(false);
+    } else if (feederChanged) {
+      setFormData(prev => ({
+        ...prev,
+        feeder: newFeeder,
+        titikAwal: '',
+        titikAkhir: ''
+      }));
+      setIsTitikLocked(false);
+      setIsEditingTitik(false);
+    } else {
+      setFormData(prev => ({ ...prev, feeder: newFeeder }));
+    }
+  };
+
+  const handleStartEditTitik = () => {
+    titikBackupRef.current = {
+      titikAwal: formData.titikAwal || '',
+      titikAkhir: formData.titikAkhir || ''
+    };
+    setIsEditingTitik(true);
+  };
+
+  const handleConfirmTitik = () => {
+    const newAwal = String(formData.titikAwal || '').trim().toUpperCase();
+    const newAkhir = String(formData.titikAkhir || '').trim().toUpperCase();
+    if (!newAwal || !newAkhir) {
+      alert('Titik Awal dan Titik Akhir wajib diisi.');
+      return;
+    }
+    const todayKey = getLocalDateKey();
+    formOpenDateRef.current = todayKey;
+    const updatedDaily: DailyTitikData = {
+      date: todayKey,
+      feeder: formData.feeder || savedDaily?.feeder || '',
+      titikAwal: newAwal,
+      titikAkhir: newAkhir
+    };
+    writeDailyTitik(dailyStorageKey, updatedDaily);
+    setSavedDaily(updatedDaily);
+    setFormData(prev => ({
+      ...prev,
+      titikAwal: newAwal,
+      titikAkhir: newAkhir
+    }));
+    setIsEditingTitik(false);
+    setIsTitikLocked(true);
+  };
+
+  const handleCancelEditTitik = () => {
+    setFormData(prev => ({
+      ...prev,
+      titikAwal: titikBackupRef.current.titikAwal,
+      titikAkhir: titikBackupRef.current.titikAkhir
+    }));
+    setIsEditingTitik(false);
+    setIsTitikLocked(true);
+  };
 
   const fetchLocation = () => {
     if (!("geolocation" in navigator)) return;
@@ -136,17 +365,80 @@ const InspeksiPage: React.FC<InspeksiPageProps> = ({
     }
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!formData.noTiang || !formData.feeder || !formData.fotoTemuan || !formData.keterangan || !formData.alamat || !formData.Team_Tujuan) {
+
+    if (!isEditMode) {
+      const todayKey = getLocalDateKey();
+      if (todayKey !== formOpenDateRef.current || (savedDaily && savedDaily.date !== todayKey)) {
+        removeDailyTitik(dailyStorageKey);
+        setSavedDaily(null);
+        setIsTitikLocked(false);
+        setIsEditingTitik(false);
+        setFormData(prev => ({ ...prev, titikAwal: '', titikAkhir: '' }));
+        formOpenDateRef.current = todayKey;
+        alert('Tanggal perangkat telah berganti ke hari baru. Titik Awal dan Titik Akhir telah dikosongkan, mohon isi ulang.');
+        return;
+      }
+    }
+
+    const titikAwalClean = String(formData.titikAwal || '').trim().toUpperCase();
+    const titikAkhirClean = String(formData.titikAkhir || '').trim().toUpperCase();
+
+    const originalMissingTitik =
+      isEditMode &&
+      (!normalizeString(initialData?.titikAwal) || !normalizeString(initialData?.titikAkhir));
+    const isFeederChangedFromOriginal =
+      isEditMode && normalizeText(formData.feeder) !== normalizeText(initialData?.feeder || '');
+    const requireTitik = !isEditMode || !originalMissingTitik || isFeederChangedFromOriginal;
+
+    if (
+      !formData.noTiang ||
+      !formData.feeder ||
+      !formData.fotoTemuan ||
+      !formData.keterangan ||
+      !formData.alamat ||
+      (requireTitik && (!titikAwalClean || !titikAkhirClean))
+    ) {
       alert('Mohon lengkapi seluruh field wajib (*)');
       return;
     }
+
     setIsSubmitting(true);
     // Ensure priority is number for correct storage
     const priorityValue = Number(formData.prioritas || 1);
-    onSave({ ...formData, prioritas: priorityValue, lokasi: formData.alamat } as TemuanData);
+    const payload: TemuanData = {
+      ...formData,
+      titikAwal: titikAwalClean,
+      titikAkhir: titikAkhirClean,
+      Team_Tujuan: formData.Team_Tujuan || '',
+      prioritas: priorityValue,
+      lokasi: formData.alamat
+    } as TemuanData;
+
+    try {
+      const result = await onSave(payload);
+      if (result === false) {
+        setIsSubmitting(false);
+        return;
+      }
+      if (!isEditMode) {
+        const nextDaily: DailyTitikData = {
+          date: getLocalDateKey(),
+          feeder: payload.feeder || '',
+          titikAwal: titikAwalClean,
+          titikAkhir: titikAkhirClean
+        };
+        writeDailyTitik(dailyStorageKey, nextDaily);
+        setSavedDaily(nextDaily);
+      }
+    } catch {
+      setIsSubmitting(false);
+    }
   };
+
+  const isTitikReadOnly = !isEditMode && isTitikLocked && !isEditingTitik;
+  const showTitikControls = !isEditMode && (isTitikLocked || isEditingTitik);
 
   return (
     <div className="pb-10">
@@ -219,10 +511,74 @@ const InspeksiPage: React.FC<InspeksiPageProps> = ({
           </div>
           <div>
             <label className="block text-[11px] font-bold text-slate-500 uppercase tracking-wide mb-1.5 ml-1">Penyulang (Feeder) *</label>
-            <select className="w-full p-3.5 bg-slate-50 border border-slate-200 rounded-xl text-sm font-bold outline-none focus:border-indigo-500" value={formData.feeder} onChange={e => setFormData({ ...formData, feeder: e.target.value })}>
+            <select className="w-full p-3.5 bg-slate-50 border border-slate-200 rounded-xl text-sm font-bold outline-none focus:border-indigo-500" value={formData.feeder} onChange={handleFeederChange}>
               <option value="">{availableFeeders.length === 0 ? '-- Penyulang Tidak Ditemukan (Klik Muat Ulang) --' : '-- Pilih Feeder --'}</option>
               {availableFeeders.map(f => <option key={f.id} value={f.name}>{f.name}</option>)}
             </select>
+          </div>
+          <div className="space-y-2">
+            <div className="grid grid-cols-2 gap-4">
+              <div>
+                <label className="block text-[11px] font-bold text-slate-500 uppercase tracking-wide mb-1.5 ml-1">Titik Awal *</label>
+                <input
+                  type="text"
+                  readOnly={isTitikReadOnly}
+                  className={`w-full p-3 border rounded-xl text-sm font-bold outline-none transition-all uppercase ${
+                    isTitikReadOnly
+                      ? 'bg-slate-200 border-slate-300 text-slate-600 cursor-not-allowed'
+                      : 'bg-slate-50 border-slate-200 focus:border-indigo-500'
+                  }`}
+                  placeholder="Ex: LBS PASAR"
+                  value={formData.titikAwal || ''}
+                  onChange={e => !isTitikReadOnly && setFormData({ ...formData, titikAwal: e.target.value.toUpperCase() })}
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-bold text-slate-500 uppercase tracking-wide mb-1.5 ml-1">Titik Akhir *</label>
+                <input
+                  type="text"
+                  readOnly={isTitikReadOnly}
+                  className={`w-full p-3 border rounded-xl text-sm font-bold outline-none transition-all uppercase ${
+                    isTitikReadOnly
+                      ? 'bg-slate-200 border-slate-300 text-slate-600 cursor-not-allowed'
+                      : 'bg-slate-50 border-slate-200 focus:border-indigo-500'
+                  }`}
+                  placeholder="Ex: T.120"
+                  value={formData.titikAkhir || ''}
+                  onChange={e => !isTitikReadOnly && setFormData({ ...formData, titikAkhir: e.target.value.toUpperCase() })}
+                />
+              </div>
+            </div>
+            {showTitikControls && (
+              <div className="flex justify-end gap-2">
+                {!isEditingTitik ? (
+                  <button
+                    type="button"
+                    onClick={handleStartEditTitik}
+                    className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 rounded-lg text-[10px] font-bold uppercase tracking-wider transition-all"
+                  >
+                    Ganti Titik
+                  </button>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      onClick={handleCancelEditTitik}
+                      className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-600 border border-slate-200 rounded-lg text-[10px] font-bold uppercase tracking-wider transition-all"
+                    >
+                      Batal
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleConfirmTitik}
+                      className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-[10px] font-bold uppercase tracking-wider transition-all"
+                    >
+                      Selesai
+                    </button>
+                  </>
+                )}
+              </div>
+            )}
           </div>
           <div>
             <label className="block text-[11px] font-bold text-slate-500 uppercase tracking-wide mb-1.5 ml-1">Alamat Detail *</label>
@@ -329,7 +685,7 @@ const InspeksiPage: React.FC<InspeksiPageProps> = ({
           </div>
 
           <div className="pt-4 border-t border-slate-100">
-            <label className="block text-[11px] font-bold text-slate-500 uppercase tracking-wide ml-1 mb-2">TEAM TUJUAN *</label>
+            <label className="block text-[11px] font-bold text-slate-500 uppercase tracking-wide ml-1 mb-2">TEAM TUJUAN (Opsional)</label>
             <select 
               className="w-full p-4 bg-slate-50 border border-slate-200 rounded-xl text-sm font-bold outline-none focus:border-indigo-500" 
               value={formData.Team_Tujuan || ''} 

@@ -307,6 +307,8 @@ export const normalizeAllData = (input: any): TemuanData[] => {
       else if (lowerKey === 'idpekerjaan') mappedKey = 'idPekerjaan';
       else if (lowerKey === 'notiang') mappedKey = 'noTiang';
       else if (lowerKey === 'nowo') mappedKey = 'noWO';
+      else if (lowerKey === 'titikawal') mappedKey = 'titikAwal';
+      else if (lowerKey === 'titikakhir') mappedKey = 'titikAkhir';
       else if (lowerKey === 'fototemuan') mappedKey = 'fotoTemuan';
       else if (lowerKey === 'fotoeksekusi') mappedKey = 'fotoEksekusi';
       else if (lowerKey === 'timeksekusi') mappedKey = 'timEksekusi';
